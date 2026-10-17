@@ -16,4 +16,4 @@ CONTROL_LOOP_RATE_MS = 100
 DEFAULT_KP = 0.5
 DEFAULT_KI = 0.01
 DEFAULT_SETPOINT_DISTANCE = 0.5 # m
-DEFAULT_HEIGHT = 0.4 # m (wysokość przelotowa)
+DEFAULT_HEIGHT = 0.1 # m (wysokość przelotowa)

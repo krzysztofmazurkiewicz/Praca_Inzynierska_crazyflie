@@ -23,6 +23,7 @@ class DroneManager(QObject):
         self.target_vy = 0.0
         self.target_yaw_rate = 0.0
         self.target_z = 0.0
+        self.current_z = 0.0
 
         # Podpinamy zdarzenia (callbacki) z biblioteki cflib
         self.cf.connected.add_callback(self._connected)
@@ -46,10 +47,9 @@ class DroneManager(QObject):
 
     def command_takeoff(self, height):
         if self.is_connected:
-            # UZBROJENIE SILNIKÓW BRUSHLESS (Nowa metoda przez supervisor)
             self.cf.supervisor.send_arming_request(True)
-            
             self.target_z = height
+            # NIE zerujemy current_z, zacznie płynnie rosnąć w pętli
             self.target_vx = 0.0
             self.target_vy = 0.0
             self.target_yaw_rate = 0.0
@@ -57,8 +57,8 @@ class DroneManager(QObject):
 
     def command_land(self):
         if self.is_connected:
-            # Lądowanie po prostu obniża wysokość, zachowując uzbrojenie
-            self.target_z = 0.1 
+            # Rampa zadziała również przy lądowaniu - dron będzie płynnie osiadał
+            self.target_z = 0.0 
             self.target_vx = 0.0
             self.target_vy = 0.0
             print(">>> LĄDOWANIE: Zniżam pułap")
@@ -66,24 +66,36 @@ class DroneManager(QObject):
     def command_stop(self):
         """Awaryjne rozbrojenie silników (Kill Switch)"""
         if self.is_connected:
-            # ROZBROJENIE SILNIKÓW BRUSHLESS
             self.cf.supervisor.send_arming_request(False)
-            
             self.target_vx = 0.0
             self.target_vy = 0.0
             self.target_yaw_rate = 0.0
             self.target_z = 0.0
+            self.current_z = 0.0 # Natychmiastowe zerowanie dla bezpieczeństwa
             print(">>> STOP: Silniki ROZBROJONE awaryjnie")
 
     def _send_current_setpoint(self):
-        """Wysyła aktualnie zadaną prędkość i wysokość. Podtrzymuje drona w powietrzu."""
+        """Wysyła aktualnie zadaną prędkość i wysokość z łagodnym narastaniem (Soft-start)."""
         if self.is_connected:
-            # DODANY PRINT (Będzie się wyświetlał cały czas, gdy z > 0):
-            if self.target_z > 0:
-                print(f"Wysyłam do drona: Z={self.target_z}, VY={self.target_vy}")
+            # Obliczanie różnicy między docelową a obecną wysyłaną wysokością
+            dz = self.target_z - self.current_z
+            
+            # Maksymalny skok wysokości na jedno wywołanie timera (co 100 ms)
+            # 0.015 m na 100ms = 0.15 m/s prędkości wznoszenia/opadania (bardzo płynnie)
+            max_z_step = 0.0015
+            
+            if dz > max_z_step:
+                self.current_z += max_z_step
+            elif dz < -max_z_step:
+                self.current_z -= max_z_step
+            else:
+                self.current_z = self.target_z
+                
+            if self.target_z > 0 or self.current_z > 0:
+                print(f"Wysyłam do drona: Z={self.current_z:.3f} m, VY={self.target_vy}")
                 
             self.cf.commander.send_hover_setpoint(
-                self.target_vx, self.target_vy, self.target_yaw_rate, self.target_z
+                self.target_vx, self.target_vy, self.target_yaw_rate, self.current_z
             )
 
     # --- Callbacks dla cflib ---
