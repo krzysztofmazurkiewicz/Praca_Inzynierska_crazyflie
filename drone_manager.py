@@ -33,6 +33,7 @@ class DroneManager(QObject):
         # Timer zapobiegający odcięciu drona (Watchdog) - wysyła komendy 10x na sekundę
         self.control_timer = QTimer()
         self.control_timer.timeout.connect(self._send_current_setpoint)
+        self.control_timer.start(100)
 
     def connect_drone(self):
         self.connection_status_signal.emit("Łączenie...")
@@ -45,23 +46,34 @@ class DroneManager(QObject):
 
     def command_takeoff(self, height):
         if self.is_connected:
+            # UZBROJENIE SILNIKÓW BRUSHLESS (Nowa metoda przez supervisor)
+            self.cf.supervisor.send_arming_request(True)
+            
             self.target_z = height
             self.target_vx = 0.0
             self.target_vy = 0.0
             self.target_yaw_rate = 0.0
-            # DODANY PRINT:
-            print(f">>> START: Ustawiam docelową wysokość na {self.target_z} m")
+            print(f">>> START: Uzbrojono silniki. Docelowa wysokość: {self.target_z} m")
 
     def command_land(self):
         if self.is_connected:
-            self.target_z = 0.1 # Niska wysokość
-            # Po chwili lądujemy całkowicie, ale timer cały czas podtrzymuje połączenie
+            # Lądowanie po prostu obniża wysokość, zachowując uzbrojenie
+            self.target_z = 0.1 
+            self.target_vx = 0.0
+            self.target_vy = 0.0
+            print(">>> LĄDOWANIE: Zniżam pułap")
 
     def command_stop(self):
-        """Zatrzymanie się w miejscu (zawis) bez lądowania"""
-        self.target_vx = 0.0
-        self.target_vy = 0.0
-        self.target_yaw_rate = 0.0
+        """Awaryjne rozbrojenie silników (Kill Switch)"""
+        if self.is_connected:
+            # ROZBROJENIE SILNIKÓW BRUSHLESS
+            self.cf.supervisor.send_arming_request(False)
+            
+            self.target_vx = 0.0
+            self.target_vy = 0.0
+            self.target_yaw_rate = 0.0
+            self.target_z = 0.0
+            print(">>> STOP: Silniki ROZBROJONE awaryjnie")
 
     def _send_current_setpoint(self):
         """Wysyła aktualnie zadaną prędkość i wysokość. Podtrzymuje drona w powietrzu."""
@@ -85,7 +97,6 @@ class DroneManager(QObject):
         # Dron odblokowuje silniki, czekamy na komendy
         self.target_z = 0.0
         # Startujemy pętlę sterującą
-        self.control_timer.start(100) # Wysyłanie komend co 100 ms
 
     def _disconnected(self, link_uri):
         self.is_connected = False
