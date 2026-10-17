@@ -82,7 +82,7 @@ class DroneManager(QObject):
             
             # Maksymalny skok wysokości na jedno wywołanie timera (co 100 ms)
             # 0.015 m na 100ms = 0.15 m/s prędkości wznoszenia/opadania (bardzo płynnie)
-            max_z_step = 0.0015
+            max_z_step = 0.003
             
             if dz > max_z_step:
                 self.current_z += max_z_step
