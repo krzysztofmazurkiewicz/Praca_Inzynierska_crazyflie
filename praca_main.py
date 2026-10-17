@@ -1,64 +1,73 @@
 # praca_main.py
 import sys
-import math
-import random
+import cflib.crtp
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtCore import QTimer
 from gui_window import BaseStationGUI
+from drone_manager import DroneManager
 import config
 
-class MockDroneSimulator:
-    """Tymczasowa klasa udająca drona do testów GUI"""
+class BaseStationApp:
     def __init__(self):
-        self.t = 0.0
-        self.dt = config.GUI_REFRESH_RATE_MS / 1000.0
-        self.setpoint = config.DEFAULT_SETPOINT_DISTANCE
+        self.app = QApplication(sys.argv)
         
-    def get_data(self):
-        self.t += self.dt
+        # 1. Inicjalizacja sterowników radiowych dla drona
+        cflib.crtp.init_drivers()
         
-        # Generowanie sztucznych danych (np. dron zbliżający się do ściany po sinusoidzie + szum)
-        height = 0.3 + 0.1 * math.sin(self.t) + random.uniform(-0.01, 0.01)
-        actual_dist = self.setpoint + 0.2 * math.cos(self.t * 0.5) + random.uniform(-0.02, 0.02)
+        # 2. Tworzenie Głównego Okna
+        self.window = BaseStationGUI()
+        self.window.setWindowTitle(config.WINDOW_TITLE)
+        self.window.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
         
-        # Odczyty z czujników ToF (symulacja)
-        front = 1.0 + random.uniform(-0.05, 0.05)
-        back = 1.5
-        left = actual_dist # Zakładamy śledzenie lewej ściany
-        right = 2.0
+        # 3. Inicjalizacja prawdziwego menedżera drona
+        self.drone = DroneManager(config.URI)
         
-        return self.t, height, actual_dist, self.setpoint, front, back, left, right
+        # 4. Podłączenie sygnałów
+        self.connect_signals()
+        
+    def connect_signals(self):
+        # --- Z GUI DO DRONA ---
+        self.window.command_takeoff.connect(
+            lambda: self.drone.command_takeoff(config.DEFAULT_HEIGHT)
+        )
+        self.window.command_land.connect(self.drone.command_land)
+        
+        # Przycisk STOP chwilowo połączymy z zawisem (hover)
+        self.window.command_stop_wall_following.connect(self.drone.command_stop)
+        
+        # (Logikę dla 'command_start_wall_following' wdrożymy jak napiszemy regulator)
+        
+        # --- Z DRONA DO GUI ---
+        # Przechwytujemy telemetrię
+        self.drone.telemetry_signal.connect(self.handle_telemetry)
+        
+        # Wyświetlanie statusu w tytule okna
+        self.drone.connection_status_signal.connect(
+            lambda msg: self.window.setWindowTitle(f"{config.WINDOW_TITLE} | Status: {msg}")
+        )
+        
+    def handle_telemetry(self, t, height, front, back, left, right):
+        """Przetwarza surowe dane z drona na format dla GUI"""
+        # Aktualny setpoint odległości i "zastępcza" funkcja regulatora uchybu
+        # Zanim napiszemy regulator, zróbmy proste wyświetlanie: 
+        # Zmierzona odległość od lewej ściany kontra zadana odległość
+        setpoint = config.DEFAULT_SETPOINT_DISTANCE
+        actual_dist = left # Załóżmy, że śledzimy lewą ścianę
+        
+        # Wysyłamy do rysowania w GUI
+        self.window.update_telemetry(
+            t, height, actual_dist, setpoint, front, back, left, right
+        )
 
-def main():
-    app = QApplication(sys.argv)
-    
-    # Tworzenie Głównego Okna
-    window = BaseStationGUI()
-    window.setWindowTitle(config.WINDOW_TITLE)
-    window.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
-    
-    # Inicjalizacja atrapy drona
-    simulator = MockDroneSimulator()
-    
-    # Reakcje na przyciski (na razie tylko wypisują w konsoli)
-    window.command_takeoff.connect(lambda: print("Komenda: TAKEOFF"))
-    window.command_land.connect(lambda: print("Komenda: LAND"))
-    window.command_start_wall_following.connect(lambda: print("Komenda: START WALL FOLLOWING"))
-    window.command_stop_wall_following.connect(lambda: print("Komenda: STOP/HOVER"))
-    
-    # Funkcja aktualizująca, wywoływana przez timer
-    def update_loop():
-        # Pobranie nowych danych i wysłanie do interfejsu
-        t, h, dist, sp, f, b, l, r = simulator.get_data()
-        window.update_telemetry(t, h, dist, sp, f, b, l, r)
+    def run(self):
+        self.window.show()
+        # Automatyczne rozpoczęcie łączenia przy starcie aplikacji
+        self.drone.connect_drone()
         
-    # Pętla odświeżania GUI
-    timer = QTimer()
-    timer.timeout.connect(update_loop)
-    timer.start(config.GUI_REFRESH_RATE_MS)
-    
-    window.show()
-    sys.exit(app.exec())
+        # Zamknięcie łącza z dronem po zamknięciu aplikacji
+        exit_code = self.app.exec()
+        self.drone.disconnect_drone()
+        sys.exit(exit_code)
 
 if __name__ == '__main__':
-    main()
+    station = BaseStationApp()
+    station.run()
