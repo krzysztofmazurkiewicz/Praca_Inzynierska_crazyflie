@@ -45,11 +45,12 @@ class DroneManager(QObject):
 
     def command_takeoff(self, height):
         if self.is_connected:
-            # Ustawiamy zadaną wysokość, reszta wartości na 0 (zawis)
             self.target_z = height
             self.target_vx = 0.0
             self.target_vy = 0.0
             self.target_yaw_rate = 0.0
+            # DODANY PRINT:
+            print(f">>> START: Ustawiam docelową wysokość na {self.target_z} m")
 
     def command_land(self):
         if self.is_connected:
@@ -65,7 +66,10 @@ class DroneManager(QObject):
     def _send_current_setpoint(self):
         """Wysyła aktualnie zadaną prędkość i wysokość. Podtrzymuje drona w powietrzu."""
         if self.is_connected:
-            # send_hover_setpoint(vx, vy, yaw_rate, z_distance)
+            # DODANY PRINT (Będzie się wyświetlał cały czas, gdy z > 0):
+            if self.target_z > 0:
+                print(f"Wysyłam do drona: Z={self.target_z}, VY={self.target_vy}")
+                
             self.cf.commander.send_hover_setpoint(
                 self.target_vx, self.target_vy, self.target_yaw_rate, self.target_z
             )
