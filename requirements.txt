@@ -1,0 +1,4 @@
+cflib
+PyQt6
+pyqtgraph
+numpy
