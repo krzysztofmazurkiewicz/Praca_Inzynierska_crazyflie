@@ -2,6 +2,7 @@
 import sys
 import cflib.crtp
 from PyQt6.QtWidgets import QApplication
+from PyQt6.QtCore import Qt
 from gui_window import BaseStationGUI
 from drone_manager import DroneManager
 from wall_follower import WallFollowerPI
@@ -13,13 +14,14 @@ class BaseStationApp:
         cflib.crtp.init_drivers()
         
         self.window = BaseStationGUI()
-        self.window.setWindowTitle(config.WINDOW_TITLE) 
+        self.window.setWindowTitle(config.WINDOW_TITLE)
         self.window.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
         
         self.drone = DroneManager(config.URI)
         self.wall_follower = WallFollowerPI()
         self.is_wall_following = False 
         
+        # Inicjalizacja domyślnych wartości z GUI
         self.wall_follower.update_params(
             self.window.spin_kp.value(),
             self.window.spin_ki.value(),
@@ -27,38 +29,80 @@ class BaseStationApp:
         )
         
         self.connect_signals()
+        self.setup_keyboard_control()
         
     def connect_signals(self):
-        # Akcje lotu
         self.window.command_takeoff.connect(self.takeoff)
         self.window.command_land.connect(self.land)
         self.window.command_start_wall_following.connect(self.start_wall_following)
         
-        # NOWE: Zawis, Wysokość oraz Emergency Stop
         self.window.command_hover.connect(self.hover_drone)
         self.window.command_update_height.connect(self.update_hover_height)
         self.window.command_emergency_stop.connect(self.emergency_stop)
-        
-        # Aktualizacja Nastaw PI
         self.window.command_update_params.connect(self.update_pi_params)
         
-        # Telemetria z drona
         self.drone.telemetry_signal.connect(self.handle_telemetry)
         self.drone.connection_status_signal.connect(self.handle_connection_status)
 
-    def handle_connection_status(self, msg):
-        # Odetnij długi zrzut błędu - weź tylko pierwszą linijkę do paska tytułowego okna
-        short_msg = msg.split('\n')[0]
-        self.window.setWindowTitle(f"{config.WINDOW_TITLE} | Status: {short_msg}")
+    def setup_keyboard_control(self):
+        # Parametry prędkości dla trybu ręcznego
+        self.manual_vx = 0.2  # m/s
+        self.manual_vy = 0.2  # m/s
+        self.manual_z_step = 0.05 # Skok zmiany wysokości klawiszami (m)
         
+        # Zastępujemy domyślne zdarzenia klawiatury w oknie naszymi funkcjami
+        self.window.keyPressEvent = self.handle_key_press
+        self.window.keyReleaseEvent = self.handle_key_release
+
+    def handle_key_press(self, event):
+        # Klawiatura działa tylko wtedy, gdy NIE śledzimy ściany (tryb Manual Override)
+        if self.is_wall_following:
+            return
+
+        key = event.key()
+        
+        # Przód / Tył
+        if key == Qt.Key.Key_W:
+            self.drone.target_vx = self.manual_vx
+        elif key == Qt.Key.Key_S:
+            self.drone.target_vx = -self.manual_vx
+            
+        # Lewo / Prawo
+        elif key == Qt.Key.Key_A:
+            self.drone.target_vy = self.manual_vy
+        elif key == Qt.Key.Key_D:
+            self.drone.target_vy = -self.manual_vy
+            
+        # Góra / Dół (Shift / Ctrl)
+        elif key == Qt.Key.Key_Shift:
+            new_z = min(self.drone.target_z + self.manual_z_step, 1.5) # Limit pułapu
+            self.drone.target_z = new_z
+            self.window.spin_hover_height.setValue(new_z) # Aktualizacja pola numerycznego w GUI
+        elif key == Qt.Key.Key_Control:
+            new_z = max(self.drone.target_z - self.manual_z_step, 0.1) # Limit podłogi
+            self.drone.target_z = new_z
+            self.window.spin_hover_height.setValue(new_z)
+
+    def handle_key_release(self, event):
+        if self.is_wall_following:
+            return
+
+        key = event.key()
+        # Wyzerowanie odpowiedniej prędkości wektorowej gdy klawisz puszczony
+        if key in (Qt.Key.Key_W, Qt.Key.Key_S):
+            self.drone.target_vx = 0.0
+        elif key in (Qt.Key.Key_A, Qt.Key.Key_D):
+            self.drone.target_vy = 0.0
+
+    def handle_connection_status(self, msg):
+        self.window.setWindowTitle(f"{config.WINDOW_TITLE} | Status: {msg}")
+        short_msg = msg.split('\n')[0]
         if "Połączono!" in msg:
             self.window.set_flight_status("POŁĄCZONO - Gotowy", "green")
         elif "Rozłączono" in msg or "Utracono" in msg or "Błąd" in msg:
-            # Czysty, krótki status w GUI zamiast ściany tekstu
             self.window.set_flight_status("NIE POŁĄCZONO", "red")
 
     def takeoff(self):
-        # Pobieramy pułap do startu bezpośrednio z nowego pola numerycznego
         target_h = self.window.spin_hover_height.value()
         self.drone.command_takeoff(target_h)
         self.window.set_flight_status(f"START ({target_h}m)", "blue")
@@ -72,35 +116,27 @@ class BaseStationApp:
         print("Aktywacja: Śledzenie lewej ściany")
         self.is_wall_following = True
         self.wall_follower.reset()
-        self.drone.target_vx = 0.0 # Do późniejszego ustawienia ruchu do przodu
+        self.drone.target_vx = 0.0 
         self.window.set_flight_status("ŚLEDZENIE ŚCIANY", "purple")
 
     def hover_drone(self):
-        # NOWE: Przerwanie śledzenia i wejście w stabilny zawis
         self.is_wall_following = False
         target_h = self.window.spin_hover_height.value()
-        
-        # Zerujemy prędkości posuwiste drona, ale aktualizujemy docelową wysokość
         self.drone.target_vx = 0.0
         self.drone.target_vy = 0.0
         self.drone.target_yaw_rate = 0.0
         self.drone.target_z = target_h
-        
-        print(f"Aktywacja: Zawis na wysokości {target_h}m")
         self.window.set_flight_status(f"W ZAWISIE ({target_h}m)", "blue")
 
     def update_hover_height(self, height):
-        # NOWE: Zmiana wysokości wywoływana strzałkami w GUI w trakcie lotu
         if self.drone.target_z > 0.0:
             self.drone.target_z = height
-            # Aktualizujemy napis statusu, jeśli aktualnie dron nie wykonuje innych misji
             if not self.is_wall_following:
                 self.window.set_flight_status(f"W ZAWISIE ({height}m)", "blue")
 
     def emergency_stop(self):
-        # NOWE: Natychmiastowe odcięcie silników drona
         self.is_wall_following = False
-        self.drone.command_stop() # Metoda, która realizuje sprzętowy Kill Switch
+        self.drone.command_stop() 
         self.window.set_flight_status("ZATRZYMANO AWARYJNIE", "red")
 
     def update_pi_params(self, kp, ki, setpoint):
