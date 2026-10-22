@@ -46,9 +46,9 @@ class BaseStationApp:
 
     def setup_keyboard_control(self):
         # Parametry prędkości dla trybu ręcznego
-        self.manual_vx = 0.2  # m/s
-        self.manual_vy = 0.2  # m/s
-        self.manual_z_step = 0.05 # Skok zmiany wysokości klawiszami (m)
+        self.manual_vx = 0.3  # m/s
+        self.manual_vy = 0.3  # m/s
+        self.manual_z_step = 0.1 # Skok zmiany wysokości klawiszami (m)
         
         # Zastępujemy domyślne zdarzenia klawiatury w oknie naszymi funkcjami
         self.window.keyPressEvent = self.handle_key_press
