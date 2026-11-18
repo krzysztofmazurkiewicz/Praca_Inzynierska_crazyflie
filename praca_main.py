@@ -44,6 +44,12 @@ class BaseStationApp:
         self.drone.telemetry_signal.connect(self.handle_telemetry)
         self.drone.connection_status_signal.connect(self.handle_connection_status)
 
+        # Aktualizacja Nastaw PI
+        self.window.command_update_params.connect(self.update_pi_params)
+        
+        # NOWE: Zmiana konfiguracji z panelu krzyżaka
+        self.window.command_update_mission.connect(self.update_mission)
+
     def setup_keyboard_control(self):
         # Parametry prędkości dla trybu ręcznego
         self.manual_vx = 0.3  # m/s
@@ -112,12 +118,21 @@ class BaseStationApp:
         self.drone.command_land()
         self.window.set_flight_status("LĄDOWANIE...", "orange")
 
-    def start_wall_following(self):
-        print("Aktywacja: Śledzenie lewej ściany")
+    def start_wall_following(self, approach, follow):
+        print(f"Aktywacja: Podejście do ściany '{approach}', następnie kierunek lotu: '{follow}'")
         self.is_wall_following = True
-        self.wall_follower.reset()
+        
+        # Wysłanie komendy inicjującej z parametrami, które kliknięto w GUI
+        self.wall_follower.set_mission(approach_wall=approach, follow_direction=follow)
         self.drone.target_vx = 0.0 
-        self.window.set_flight_status("ŚLEDZENIE ŚCIANY", "purple")
+        self.window.set_flight_status(f"ŚLEDZENIE ({approach.upper()} -> {follow.upper()})", "purple")
+
+    def update_mission(self, approach, follow):
+        """Funkcja reagująca na klikanie w panelu krzyżaka podczas lotu"""
+        if self.is_wall_following:
+            print(f"Aktualizacja lotu na żywo: Approach='{approach}', Follow='{follow}'")
+            self.wall_follower.set_mission(approach_wall=approach, follow_direction=follow)
+            self.window.set_flight_status(f"ŚLEDZENIE ({approach.upper()} -> {follow.upper()})", "purple")
 
     def hover_drone(self):
         self.is_wall_following = False
@@ -147,7 +162,9 @@ class BaseStationApp:
         actual_dist = left
         
         if self.is_wall_following and actual_dist is not None and actual_dist > 0.0:
-            vy = self.wall_follower.compute(actual_dist)
+            # Przypisanie obu wektorów prędkości prosto z regulatora
+            vx, vy = self.wall_follower.compute(actual_dist)
+            self.drone.target_vx = vx
             self.drone.target_vy = vy
             
         self.window.update_telemetry(t, height, actual_dist, setpoint, front, back, left, right)

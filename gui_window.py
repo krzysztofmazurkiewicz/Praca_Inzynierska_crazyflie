@@ -2,7 +2,8 @@
 import sys
 import numpy as np
 from PyQt6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, 
-                             QPushButton, QLabel, QDoubleSpinBox, QGroupBox, QGridLayout)
+                             QPushButton, QLabel, QDoubleSpinBox, QGroupBox, 
+                             QGridLayout, QStackedWidget, QButtonGroup)
 from PyQt6.QtCore import Qt, pyqtSignal
 import pyqtgraph as pg
 
@@ -10,14 +11,16 @@ class BaseStationGUI(QWidget):
     # Sygnały do logiki drona
     command_takeoff = pyqtSignal()
     command_land = pyqtSignal()
-    command_start_wall_following = pyqtSignal()
     
-    # NOWE: Rozdzielone sygnały zawisu i zatrzymania awaryjnego
+    # NOWE: Sygnały przenoszące wybrane parametry misji (approach_wall, follow_direction)
+    command_start_wall_following = pyqtSignal(str, str)
+    command_update_mission = pyqtSignal(str, str)
+    
     command_hover = pyqtSignal()
     command_emergency_stop = pyqtSignal()
     
     command_update_params = pyqtSignal(float, float, float)
-    command_update_height = pyqtSignal(float) # NOWE: dynamiczna zmiana wysokości
+    command_update_height = pyqtSignal(float)
     
     def __init__(self):
         super().__init__()
@@ -25,9 +28,10 @@ class BaseStationGUI(QWidget):
 
     def init_ui(self):
         main_layout = QHBoxLayout()
+        
+        # --- LEWA STRONA (Wykresy Telemetryczne) ---
         left_layout = QVBoxLayout()
         
-        # Wykresy Z i Odległości
         self.plot_height = pg.PlotWidget(title="Wysokość (Z) [m]")
         self.plot_height.showGrid(x=True, y=True)
         self.curve_height = self.plot_height.plot(pen='c')
@@ -41,9 +45,9 @@ class BaseStationGUI(QWidget):
         left_layout.addWidget(self.plot_height)
         left_layout.addWidget(self.plot_distance)
         
+        # --- PRAWA STRONA (Radar i Sterowanie) ---
         right_layout = QVBoxLayout()
         
-        # Radar 2D
         self.radar_plot = pg.PlotWidget(title="Radar 2D (ToF)")
         self.radar_plot.setAspectLocked(True)
         self.radar_plot.setXRange(-2, 2)
@@ -62,33 +66,35 @@ class BaseStationGUI(QWidget):
         self.radar_plot.addItem(self.scatter_drone)
         self.radar_plot.addItem(self.scatter_sensors)
         
-        # --- PANEL STEROWANIA ---
-        control_group = QGroupBox("Panel Sterowania")
-        control_layout = QGridLayout()
+        right_layout.addWidget(self.radar_plot, stretch=2)
+        
+        # --- NOWE: STACKED WIDGET DLA PANELU STEROWANIA ---
+        self.control_stack = QStackedWidget()
+        
+        # === STRONA 1: Główny Panel Sterowania ===
+        page_main = QGroupBox("Panel Sterowania")
+        control_layout = QGridLayout(page_main)
         
         self.btn_takeoff = QPushButton("Start (Takeoff)")
         self.btn_land = QPushButton("Lądowanie (Land)")
         self.btn_wall_follow = QPushButton("Śledź Ścianę (Start)")
-        self.btn_hover = QPushButton("Zawis (Hover)") # Nowy zwykły przycisk
+        self.btn_hover = QPushButton("Zawis (Hover)") 
         
-        # NOWE: Ekstremalnie widoczny przycisk Emergency Stop
         self.btn_emergency = QPushButton("EMERGENCY STOP")
-        self.btn_emergency.setStyleSheet(
-            "background-color: red; color: white; font-weight: bold; font-size: 14px; padding: 10px;"
-        )
+        self.btn_emergency.setStyleSheet("background-color: red; color: white; font-weight: bold;")
         
         self.btn_takeoff.clicked.connect(self.command_takeoff.emit)
         self.btn_land.clicked.connect(self.command_land.emit)
-        self.btn_wall_follow.clicked.connect(self.command_start_wall_following.emit)
         self.btn_hover.clicked.connect(self.command_hover.emit)
         self.btn_emergency.clicked.connect(self.command_emergency_stop.emit)
+        # Podłączenie przycisku Start Śledzenia do zmiany panelu na widok misji
+        self.btn_wall_follow.clicked.connect(self.start_mission_ui)
         
         control_layout.addWidget(self.btn_takeoff, 0, 0)
         control_layout.addWidget(self.btn_land, 0, 1)
         control_layout.addWidget(self.btn_wall_follow, 1, 0)
         control_layout.addWidget(self.btn_hover, 1, 1)
         
-        # NOWE: Płynne ustawianie wysokości zawisu
         self.spin_hover_height = QDoubleSpinBox()
         self.spin_hover_height.setRange(0.1, 1.5)
         self.spin_hover_height.setSingleStep(0.05)
@@ -97,8 +103,6 @@ class BaseStationGUI(QWidget):
 
         control_layout.addWidget(QLabel("Wysokość zawisu [m]:"), 2, 0)
         control_layout.addWidget(self.spin_hover_height, 2, 1)
-        
-        # Przycisk awaryjny rozciągnięty na dwie kolumny
         control_layout.addWidget(self.btn_emergency, 3, 0, 1, 2)
         
         self.spin_kp = QDoubleSpinBox()
@@ -127,15 +131,71 @@ class BaseStationGUI(QWidget):
         control_layout.addWidget(QLabel("Zadana odległość [m]:"), 6, 0)
         control_layout.addWidget(self.spin_setpoint, 6, 1)
         
+        self.control_stack.addWidget(page_main)
+        
+        # === STRONA 2: Panel Misji (6 przycisków) ===
+        page_mission = QGroupBox("Zarządzanie Misją (Wall Follow)")
+        mission_layout = QGridLayout(page_mission)
+        
+        # Dwa górne przyciski - kierunek śledzenia po osiągnięciu ściany
+        self.btn_dir_left = QPushButton("Śledź w LEWO")
+        self.btn_dir_right = QPushButton("Śledź w PRAWO")
+        self.btn_dir_left.setCheckable(True)
+        self.btn_dir_right.setCheckable(True)
+        self.btn_dir_left.setChecked(True)
+        
+        self.group_dir = QButtonGroup()
+        self.group_dir.addButton(self.btn_dir_left)
+        self.group_dir.addButton(self.btn_dir_right)
+        
+        # 4 przyciski wyboru ściany ułożone w krzyżak
+        self.btn_app_front = QPushButton("Ściana Przednia")
+        self.btn_app_back = QPushButton("Ściana Tylna")
+        self.btn_app_left = QPushButton("Ściana Lewa")
+        self.btn_app_right = QPushButton("Ściana Prawa")
+        
+        for btn in [self.btn_app_front, self.btn_app_back, self.btn_app_left, self.btn_app_right]:
+            btn.setCheckable(True)
+            btn.setMinimumHeight(40) # Wyższe dla wygody klikania
+            
+        self.btn_app_front.setChecked(True)
+        
+        self.group_app = QButtonGroup()
+        self.group_app.addButton(self.btn_app_front)
+        self.group_app.addButton(self.btn_app_back)
+        self.group_app.addButton(self.btn_app_left)
+        self.group_app.addButton(self.btn_app_right)
+        
+        # Rysowanie układu podobnego do szkicu:
+        # Wiersz 0: Lewo i Prawo (na rogach)
+        mission_layout.addWidget(self.btn_dir_left, 0, 0)
+        mission_layout.addWidget(self.btn_dir_right, 0, 2)
+        # Wiersz 1-3: Krzyżak Approach
+        mission_layout.addWidget(self.btn_app_front, 1, 1)
+        mission_layout.addWidget(self.btn_app_left, 2, 0)
+        mission_layout.addWidget(self.btn_app_right, 2, 2)
+        mission_layout.addWidget(self.btn_app_back, 3, 1)
+        
+        # Przycisk przerwania na samym dole
+        self.btn_exit_mission = QPushButton("Zakończ Śledzenie (Hover)")
+        self.btn_exit_mission.setStyleSheet("background-color: orange; font-weight: bold;")
+        self.btn_exit_mission.clicked.connect(self.stop_mission_ui)
+        mission_layout.addWidget(self.btn_exit_mission, 4, 0, 1, 3)
+        
+        # Podłączenie kliknięć w krzyżak do aktualizacji logiki drona
+        self.group_dir.buttonClicked.connect(lambda: self.emit_mission_update(is_start=False))
+        self.group_app.buttonClicked.connect(lambda: self.emit_mission_update(is_start=False))
+        
+        self.control_stack.addWidget(page_mission)
+        
+        # Dodanie stacka kontrolnego do prawego układu
+        right_layout.addWidget(self.control_stack, stretch=1)
+        
+        # --- Zawsze widoczny status na samym dole ---
         self.lbl_status = QLabel("STATUS: Czekam na komendy")
         self.lbl_status.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl_status.setStyleSheet("font-weight: bold; color: gray; font-size: 14px;")
-        control_layout.addWidget(self.lbl_status, 7, 0, 1, 2)
-        
-        control_group.setLayout(control_layout)
-        
-        right_layout.addWidget(self.radar_plot, stretch=2)
-        right_layout.addWidget(control_group, stretch=1)
+        right_layout.addWidget(self.lbl_status)
         
         main_layout.addLayout(left_layout, stretch=2)
         main_layout.addLayout(right_layout, stretch=1)
@@ -146,6 +206,11 @@ class BaseStationGUI(QWidget):
         self.dist_actual_data = []
         self.dist_setpoint_data = []
         self.height_data = []
+        
+        # Dodanie powrotów do widoku głównego dla innych akcji
+        self.btn_hover.clicked.connect(self.show_main_panel)
+        self.btn_emergency.clicked.connect(self.show_main_panel)
+        self.btn_land.clicked.connect(self.show_main_panel)
 
     def emit_params(self):
         self.command_update_params.emit(
@@ -154,6 +219,32 @@ class BaseStationGUI(QWidget):
 
     def emit_height(self):
         self.command_update_height.emit(self.spin_hover_height.value())
+
+    # --- NOWE FUNKCJE LOGIKI WIDOKU ---
+    def start_mission_ui(self):
+        self.control_stack.setCurrentIndex(1) # Przełącza na panel 6 przycisków
+        self.emit_mission_update(is_start=True)
+
+    def stop_mission_ui(self):
+        self.control_stack.setCurrentIndex(0) # Wraca na główny panel
+        self.command_hover.emit() # Przerwanie misji oznacza automatyczny zawis
+
+    def show_main_panel(self):
+        self.control_stack.setCurrentIndex(0)
+
+    def emit_mission_update(self, is_start=False):
+        """Zbiera aktualnie zaklikane przyciski z krzyżaka i wysyła sygnał"""
+        follow_dir = "left" if self.btn_dir_left.isChecked() else "right"
+        
+        if self.btn_app_front.isChecked(): approach = "front"
+        elif self.btn_app_back.isChecked(): approach = "back"
+        elif self.btn_app_left.isChecked(): approach = "left"
+        elif self.btn_app_right.isChecked(): approach = "right"
+        
+        if is_start:
+            self.command_start_wall_following.emit(approach, follow_dir)
+        else:
+            self.command_update_mission.emit(approach, follow_dir)
 
     def set_flight_status(self, text, color="black"):
         self.lbl_status.setText(f"STATUS: {text}")
