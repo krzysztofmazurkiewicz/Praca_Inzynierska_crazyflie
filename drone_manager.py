@@ -1,4 +1,3 @@
-# drone_manager.py
 import time
 import cflib.crtp
 from cflib.crazyflie import Crazyflie
@@ -25,6 +24,10 @@ class DroneManager(QObject):
         self.target_z = 0.0
         self.current_z = 0.0
 
+        # Zmienne do obsługi inteligentnego lądowania (Ground effect)
+        self.is_landing = False
+        self.actual_z = 0.0
+
         # Podpinamy zdarzenia (callbacki) z biblioteki cflib
         self.cf.connected.add_callback(self._connected)
         self.cf.disconnected.add_callback(self._disconnected)
@@ -47,6 +50,7 @@ class DroneManager(QObject):
 
     def command_takeoff(self, height):
         if self.is_connected:
+            self.is_landing = False # Zabezpieczenie flagi lądowania
             self.cf.supervisor.send_arming_request(True)
             self.target_z = height
             # NIE zerujemy current_z, zacznie płynnie rosnąć w pętli
@@ -57,6 +61,7 @@ class DroneManager(QObject):
 
     def command_land(self):
         if self.is_connected:
+            self.is_landing = True # Aktywacja procedury lądowania
             # Rampa zadziała również przy lądowaniu - dron będzie płynnie osiadał
             self.target_z = 0.0 
             self.target_vx = 0.0
@@ -72,11 +77,18 @@ class DroneManager(QObject):
             self.target_yaw_rate = 0.0
             self.target_z = 0.0
             self.current_z = 0.0 # Natychmiastowe zerowanie dla bezpieczeństwa
+            self.is_landing = False # Reset flagi
             print(">>> STOP: Silniki ROZBROJONE awaryjnie")
 
     def _send_current_setpoint(self):
         """Wysyła aktualnie zadaną prędkość i wysokość z łagodnym narastaniem (Soft-start)."""
         if self.is_connected:
+            # Sprawdzenie warunku odcięcia silników (Ground effect prevention)
+            if self.is_landing and self.actual_z <= 0.02:
+                print(f">>> LĄDOWANIE: Osiągnięto pułap {self.actual_z:.3f}m. Odcinam silniki!")
+                self.command_stop() # Wywołuje rozbrojenie i zeruje setpointy
+                return # Przerywamy dalsze wysyłanie setpointów w tym cyklu
+
             # Obliczanie różnicy między docelową a obecną wysyłaną wysokością
             dz = self.target_z - self.current_z
             
@@ -148,8 +160,10 @@ class DroneManager(QObject):
     def _log_data_received(self, timestamp, data, logconf):
         """Odbieranie fizycznych danych i wysyłka przez sygnał do GUI"""
         t = time.time() - self.start_time
-        
+
         z = data.get('stateEstimate.z', 0.0)
+        self.actual_z = z  # Zapisujemy rzeczywistą wysokość do pętli sterującej
+
         # Konwersja na metry
         front = data.get('range.front', 0) / 1000.0
         back = data.get('range.back', 0) / 1000.0
