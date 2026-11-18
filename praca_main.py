@@ -159,13 +159,18 @@ class BaseStationApp:
 
     def handle_telemetry(self, t, height, front, back, left, right):
         setpoint = self.wall_follower.setpoint
-        actual_dist = left
         
-        if self.is_wall_following and actual_dist is not None and actual_dist > 0.0:
-            # Przypisanie obu wektorów prędkości prosto z regulatora
-            vx, vy = self.wall_follower.compute(actual_dist)
+        # Wybór odczytu do narysowania na żółtym wykresie w GUI
+        actual_dist = right if self.wall_follower.approach_wall == "right" else left
+        
+        if self.is_wall_following:
+            # POPRAWKA: Przekazujemy wszystkie 4 odczyty z radarów (front, back, left, right)
+            # i przypisujemy 3 zwracane wektory przestrzenne (vx, vy, yaw_rate)
+            vx, vy, yaw = self.wall_follower.compute(front, back, left, right)
+            
             self.drone.target_vx = vx
             self.drone.target_vy = vy
+            self.drone.target_yaw_rate = yaw
             
         self.window.update_telemetry(t, height, actual_dist, setpoint, front, back, left, right)
 
