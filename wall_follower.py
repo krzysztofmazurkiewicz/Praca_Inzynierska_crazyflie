@@ -16,22 +16,27 @@ class WallFollowerPI:
         # Limity prędkości liniowych
         self.approach_speed = 0.15   # Prędkość dolotu w stanie APPROACH [m/s]
         self.follow_speed = 0.18     # Prędkość przelotowa wzdłuż ściany [m/s]
-        self.max_corr_speed = 0.25   # Max prędkość korekty dystansu od ściany [m/s]
+        self.max_corr_speed = 0.25   # Max prędkość korekty dystansu i odpychania [m/s]
         self.max_integral = 0.5
 
-        # Regulator P kąta obrotu Yaw (pętla zamknięta na stateEstimate.yaw)
-        self.kp_yaw = 1.0            # Wzmocnienie podczas obrotu o 90° [(deg/s)/deg]
-        self.kp_yaw_hold = 0.8       # Delikatne trzymanie kursu w trakcie lotu FOLLOW
+        # Regulator P kąta obrotu Yaw (pętla zamknięta bez długiego „ogona”)
+        self.kp_yaw = 1.3            # Wzmocnienie podczas obrotu o 90° [(deg/s)/deg]
+        self.kp_yaw_hold = 1.2       # Trzymanie kursu w trakcie APPROACH / FOLLOW / BRAKE
         self.turn_yaw_rate = 45.0    # Maksymalna prędkość kątowa w TURN [deg/s]
-        self.hold_yaw_rate = 15.0    # Maksymalna korekta kursu w FOLLOW [deg/s]
-        self.yaw_tolerance = 3.0     # Pas tolerancji zakończenia obrotu [deg]
-        self.yaw_hold_deadband = 2.0 # Strefa martwa trzymania kursu [deg]
-        self.yaw_settle_time = 0.20  # Ile sekund kąt musi utrzymać się w tolerancji [s]
-        self.turn_timeout = 4.5      # Bezpieczny limit czasu pojedynczego obrotu [s]
+        self.min_turn_yaw_rate = 10.0  # Minimalna prędkość obrotu poza tolerancją [deg/s]
+        self.hold_yaw_rate = 20.0    # Maksymalna korekta kursu w FOLLOW [deg/s]
+        self.yaw_tolerance = 3.5     # Pas tolerancji zakończenia obrotu [deg]
+        self.yaw_hold_deadband = 1.5 # Strefa martwa trzymania kursu [deg]
+        self.yaw_settle_time = 0.15  # Czas utrzymania w tolerancji [s]
+        self.turn_timeout = 3.2      # Limit czasu pojedynczego obrotu [s]
+
+        # Margines wykrywania rogu i tarcza antykolizyjna podczas obrotu
+        self.corner_trigger_margin = 0.10  # Wykrywaj róg wcześniej (np. 0.60 m przy SP=0.50 m)
+        self.repulsion_kp = 1.4            # Siła odpychania od ściany podczas TURN/BRAKE [(m/s)/m]
 
         # Czasy wyhamowania i ochrony przed podwójnym obrotem
-        self.pre_brake_duration = 0.30   # Hamowanie pędu liniowego przed obrotem [s]
-        self.post_brake_duration = 0.25  # Stabilizacja po obrocie przed FOLLOW [s]
+        self.pre_brake_duration = 0.25   # Hamowanie pędu liniowego przed obrotem [s]
+        self.post_brake_duration = 0.20  # Stabilizacja po obrocie przed FOLLOW [s]
         self.corner_cooldown = 1.50      # Ignorowanie rogu zaraz po obrocie [s]
 
         # Maszyna stanów (FSM)
@@ -113,7 +118,7 @@ class WallFollowerPI:
         return turn_map.get((self.approach_wall, self.follow_direction), 0.0)
 
     def _compute_heading_hold(self, current_yaw):
-        """Delikatnie utrzymuje docelowy kąt yaw, eliminując dryf podczas lotu."""
+        """Utrzymuje docelowy kąt yaw, eliminując dryf orientacji podczas lotu."""
         if self.target_yaw is None:
             return 0.0
         yaw_err = self._wrap_angle(self.target_yaw - current_yaw)
@@ -121,6 +126,28 @@ class WallFollowerPI:
             return 0.0
         cmd = self.kp_yaw_hold * yaw_err
         return max(min(cmd, self.hold_yaw_rate), -self.hold_yaw_rate)
+
+    def _compute_safety_repulsion(self, front, back, left, right):
+        """
+        Aktywna tarcza antykolizyjna 360° działająca podczas hamowania i obrotu.
+        Jeśli którykolwiek czujnik ToF zejdzie poniżej safe_dist, generuje
+        wektor odpychający (vx, vy), kompensując dryf w trakcie obrotu.
+        """
+        safe_dist = min(self.setpoint * 0.85, 0.42)
+        rep_vx, rep_vy = 0.0, 0.0
+
+        if self._is_valid_dist(front) and front < safe_dist:
+            rep_vx -= self.repulsion_kp * (safe_dist - front)
+        if self._is_valid_dist(back) and back < safe_dist:
+            rep_vx += self.repulsion_kp * (safe_dist - back)
+        if self._is_valid_dist(left) and left < safe_dist:
+            rep_vy -= self.repulsion_kp * (safe_dist - left)
+        if self._is_valid_dist(right) and right < safe_dist:
+            rep_vy += self.repulsion_kp * (safe_dist - right)
+
+        rep_vx = max(min(rep_vx, self.max_corr_speed), -self.max_corr_speed)
+        rep_vy = max(min(rep_vy, self.max_corr_speed), -self.max_corr_speed)
+        return rep_vx, rep_vy
 
     def compute(self, front_dist, back_dist, left_dist, right_dist, current_yaw):
         """Zwraca wektory sterujące w układzie drona: (vx, vy, yaw_rate)."""
@@ -164,7 +191,7 @@ class WallFollowerPI:
                 self.integral += error * dt
                 self.integral = max(min(self.integral, self.max_integral), -self.max_integral)
 
-                # Wzmocniona reakcja odpychająca, gdy dron zejdzie niebezpiecznie blisko ściany
+                # Wzmocniona reakcja odpychająca, gdy dron zejdzie zbyt blisko ściany
                 kp_eff = self.kp * 1.6 if error > 0.10 else self.kp
                 output = (kp_eff * error) + (self.ki * self.integral)
                 pi_correction = max(min(output, self.max_corr_speed), -self.max_corr_speed)
@@ -174,47 +201,46 @@ class WallFollowerPI:
             if not self._is_valid_dist(current_target_sensor):
                 along_speed = self.follow_speed * 0.5
             elif abs_error > 0.12:
-                # Za duży uchyb (np. < 0.38 m przy SP=0.50 m) -> stop w bok, najpierw wróć na dystans!
                 along_speed = 0.0
             elif abs_error > 0.06:
                 along_speed = self.follow_speed * 0.5
             else:
                 along_speed = self.follow_speed
 
-            # Nałożenie korekty PI prostopadle do ściany
+            # Korekta PI prostopadle do śledzonej ściany
             if self.approach_wall == "front": vx = -pi_correction
             elif self.approach_wall == "back": vx = pi_correction
             elif self.approach_wall == "left": vy = -pi_correction
             elif self.approach_wall == "right": vy = pi_correction
 
-            # Nałożenie ruchu wzdłuż ściany
+            # Ruch wzdłuż ściany
             if self.approach_wall in ["front", "back"]:
                 vy = along_speed if self.follow_direction == "left" else -along_speed
             elif self.approach_wall in ["left", "right"]:
                 vx = along_speed if self.follow_direction == "left" else -along_speed
 
-            # Utrzymywanie równoległości drona do ściany
             yaw_rate = self._compute_heading_hold(current_yaw)
 
-            # 3. Detekcja rogu (z ochroną cooldown po niedawnym obrocie)
+            # 3. Wcześniejsza detekcja rogu z ochroną cooldown
             corner_sensor = None
             if self.approach_wall in ["front", "back"]:
                 corner_sensor = left_dist if self.follow_direction == "left" else right_dist
             elif self.approach_wall in ["left", "right"]:
                 corner_sensor = front_dist if self.follow_direction == "left" else back_dist
 
+            corner_trigger = self.setpoint + self.corner_trigger_margin
             cooldown_passed = (now - self.last_turn_end_time) >= self.corner_cooldown
-            if cooldown_passed and self._is_valid_dist(corner_sensor) and corner_sensor <= self.setpoint:
+            if cooldown_passed and self._is_valid_dist(corner_sensor) and corner_sensor <= corner_trigger:
                 print(
-                    f"FSM: Róg pokoju (czujnik={corner_sensor:.2f} m). "
-                    f"Hamowanie przed obrotem ({self.pre_brake_duration:.2f} s)."
+                    f"FSM: Róg pokoju (czujnik={corner_sensor:.2f} m <= {corner_trigger:.2f} m). "
+                    f"Hamowanie przed obrotem."
                 )
                 self.state = "PRE_TURN_BRAKE"
                 self.state_start_time = now
 
         elif self.state == "PRE_TURN_BRAKE":
-            # Wyhamowanie pędu liniowego zanim zaczniemy obracać drona
-            vx, vy = 0.0, 0.0
+            # Hamowanie + aktywna ochrona przed zbytnim zbliżeniem się do rogu
+            vx, vy = self._compute_safety_repulsion(front_dist, back_dist, left_dist, right_dist)
             yaw_rate = self._compute_heading_hold(current_yaw)
 
             if now - self.state_start_time >= self.pre_brake_duration:
@@ -229,22 +255,23 @@ class WallFollowerPI:
                 )
 
         elif self.state == "TURN":
-            # Zamknięta pętla regulacji P kąta obrotu
-            vx, vy = 0.0, 0.0
-            yaw_err = self._wrap_angle(self.target_yaw - current_yaw)
-            yaw_rate = max(
-                min(self.kp_yaw * yaw_err, self.turn_yaw_rate),
-                -self.turn_yaw_rate
-            )
+            # Podczas obrotu tarcza 360° aktywnie pilnuje, by dron nie zdryfował w ścianę!
+            vx, vy = self._compute_safety_repulsion(front_dist, back_dist, left_dist, right_dist)
 
-            # Sprawdzenie, czy kąt ustabilizował się w pasie tolerancji
+            yaw_err = self._wrap_angle(self.target_yaw - current_yaw)
             if abs(yaw_err) <= self.yaw_tolerance:
+                yaw_rate = 0.0
                 if self.turn_settled_since is None:
                     self.turn_settled_since = now
                 settled = (now - self.turn_settled_since) >= self.yaw_settle_time
             else:
                 self.turn_settled_since = None
                 settled = False
+                raw_rate = self.kp_yaw * yaw_err
+                # Minimalna prędkość eliminuje 2-sekundowe „pełzanie” pod koniec obrotu
+                if abs(raw_rate) < self.min_turn_yaw_rate:
+                    raw_rate = self.min_turn_yaw_rate if yaw_err > 0 else -self.min_turn_yaw_rate
+                yaw_rate = max(min(raw_rate, self.turn_yaw_rate), -self.turn_yaw_rate)
 
             timed_out = (now - self.state_start_time) >= self.turn_timeout
             if settled or timed_out:
@@ -257,8 +284,8 @@ class WallFollowerPI:
                 self.state_start_time = now
 
         elif self.state == "POST_TURN_BRAKE":
-            # Krótkie ustabilizowanie przed wznowieniem lotu wzdłuż nowej ściany
-            vx, vy = 0.0, 0.0
+            # Stabilizacja po obrocie z aktywną tarczą antykolizyjną
+            vx, vy = self._compute_safety_repulsion(front_dist, back_dist, left_dist, right_dist)
             yaw_rate = self._compute_heading_hold(current_yaw)
 
             if now - self.state_start_time >= self.post_brake_duration:
