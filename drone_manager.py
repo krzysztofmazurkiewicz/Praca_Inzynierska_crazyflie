@@ -6,8 +6,8 @@ from PyQt6.QtCore import QObject, pyqtSignal, QTimer
 
 class DroneManager(QObject):
     # Sygnały komunikujące się z głównym oknem
-    # Zwraca: (czas_od_startu, z, front, back, left, right)
-    telemetry_signal = pyqtSignal(float, float, float, float, float, float)
+    # Zwraca: (czas_od_startu, z, front, back, left, right, yaw)
+    telemetry_signal = pyqtSignal(float, float, float, float, float, float, float)
     connection_status_signal = pyqtSignal(str) 
 
     def __init__(self, uri):
@@ -142,8 +142,9 @@ class DroneManager(QObject):
         # Definiujemy grupę danych do pobierania co 50 ms (20 Hz)
         self.log_conf = LogConfig(name='Telemetry', period_in_ms=50)
         
-        # Wysokość Z (estymowana po filtrze Kalmana)
+        # Wysokość Z oraz kąt obrotu Yaw (estymowane po filtrze Kalmana)
         self.log_conf.add_variable('stateEstimate.z', 'float')
+        self.log_conf.add_variable('stateEstimate.yaw', 'float')
         
         # Pomiary ToF Multi-ranger (w milimetrach)
         self.log_conf.add_variable('range.front', 'uint16_t')
@@ -170,6 +171,7 @@ class DroneManager(QObject):
         back = data.get('range.back', 0) / 1000.0
         left = data.get('range.left', 0) / 1000.0
         right = data.get('range.right', 0) / 1000.0
+        yaw = data.get('stateEstimate.yaw', 0.0)
 
         # Emitujemy sygnał - zostanie przechwycony w głównym wątku
-        self.telemetry_signal.emit(t, z, front, back, left, right)
+        self.telemetry_signal.emit(t, z, front, back, left, right, yaw)

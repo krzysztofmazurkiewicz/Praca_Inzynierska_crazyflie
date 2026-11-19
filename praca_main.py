@@ -1,6 +1,9 @@
 # praca_main.py
 import sys
 import cflib.crtp
+import os
+import csv
+from datetime import datetime
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
 from gui_window import BaseStationGUI
@@ -30,6 +33,11 @@ class BaseStationApp:
         
         self.connect_signals()
         self.setup_keyboard_control()
+
+        self.is_recording = False
+        self.csv_file = None
+        self.csv_writer = None
+        self.rec_start_t = None
         
     def connect_signals(self):
         self.window.command_takeoff.connect(self.takeoff)
@@ -50,12 +58,52 @@ class BaseStationApp:
         
         # NOWE: Zmiana konfiguracji z panelu krzyżaka
         self.window.command_update_mission.connect(self.update_mission)
+        self.window.command_toggle_recording.connect(self.toggle_csv_recording)
+
+    def toggle_csv_recording(self, active):
+        if active:
+            os.makedirs("logs", exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            filepath = os.path.join("logs", f"yaw_open_loop_{timestamp}.csv")
+
+            self.csv_file = open(filepath, mode="w", newline="", encoding="utf-8")
+            self.csv_writer = csv.writer(self.csv_file)
+            self.csv_writer.writerow([
+                "time_rel_s",
+                "time_drone_s",
+                "mode",
+                "fsm_state",
+                "yaw_deg",
+                "target_yaw_rate_deg_s",
+                "target_vx_ms",
+                "target_vy_ms",
+                "height_z_m",
+                "front_m",
+                "back_m",
+                "left_m",
+                "right_m"
+            ])
+            self.rec_start_t = None
+            self.is_recording = True
+            print(f">>> CSV: Rozpoczęto zapis do {filepath}")
+        else:
+            self.stop_csv_recording()
+
+    def stop_csv_recording(self):
+        if self.is_recording:
+            self.is_recording = False
+            if self.csv_file is not None:
+                self.csv_file.flush()
+                self.csv_file.close()
+                self.csv_file = None
+                self.csv_writer = None
+            print(">>> CSV: Zapis zakończony i plik zamknięty.")
 
     def setup_keyboard_control(self):
         # Parametry prędkości dla trybu ręcznego
         self.manual_vx = 0.2          # m/s
         self.manual_vy = 0.2          # m/s
-        self.manual_yaw_rate = 15.0   # stopnie/sekundę (deg/s)
+        self.manual_yaw_rate = 45.0   # stopnie/sekundę (deg/s)
         self.manual_z_step = 0.05     # Skok zmiany wysokości klawiszami (m)
 
         # Zastępujemy domyślne zdarzenia klawiatury w oknie naszymi funkcjami
@@ -180,34 +228,58 @@ class BaseStationApp:
     def update_pi_params(self, kp, ki, setpoint):
         self.wall_follower.update_params(kp, ki, setpoint)
 
-    def handle_telemetry(self, t, height, front, back, left, right):
+    def handle_telemetry(self, t, height, front, back, left, right, yaw):
         setpoint = self.wall_follower.setpoint
-        
-        # Dynamiczny wybór wykresu PV zgodnie z aktualnie wybraną ścianą (domyślnie lewa)
         sensor_map = {"front": front, "back": back, "left": left, "right": right}
         actual_dist = sensor_map.get(self.wall_follower.approach_wall, left)
-        
-        # Pętla sterująca działa wyłącznie wtedy, gdy is_ready == True
+
         if self.is_wall_following and self.wall_follower.is_ready:
-            vx, vy, yaw = self.wall_follower.compute(front, back, left, right)
+            vx, vy, yaw_cmd = self.wall_follower.compute(front, back, left, right)
             self.drone.target_vx = vx
             self.drone.target_vy = vy
-            self.drone.target_yaw_rate = yaw
+            self.drone.target_yaw_rate = yaw_cmd
 
-        # LOGIKA LĄDOWANIA I OMINIĘCIA EFEKTU ZIEMI[cite: 8]
+        # Zapis do CSV (jeśli nagrywanie jest włączone)
+        if self.is_recording and self.csv_writer is not None:
+            if self.rec_start_t is None:
+                self.rec_start_t = t
+            t_rel = t - self.rec_start_t
+            mode = "WALL_FOLLOW" if (self.is_wall_following and self.wall_follower.is_ready) else "MANUAL"
+            fsm_state = self.wall_follower.state if mode == "WALL_FOLLOW" else "IDLE"
+
+            self.csv_writer.writerow([
+                f"{t_rel:.3f}",
+                f"{t:.3f}",
+                mode,
+                fsm_state,
+                f"{yaw:.3f}",
+                f"{self.drone.target_yaw_rate:.2f}",
+                f"{self.drone.target_vx:.3f}",
+                f"{self.drone.target_vy:.3f}",
+                f"{height:.3f}",
+                f"{front:.3f}",
+                f"{back:.3f}",
+                f"{left:.3f}",
+                f"{right:.3f}",
+            ])
+
+        # LOGIKA LĄDOWANIA I OMINIĘCIA EFEKTU ZIEMI
         if self.drone.target_z == 0.0 and height < 0.05:
             if self.drone.target_vx == 0.0 and self.drone.target_vy == 0.0:
                 print(f"Pułap {height:.3f} m osiągnięty. Odcięcie silników (Ground Effect).")
                 self.drone.command_stop()
-            
-        self.window.update_telemetry(t, height, actual_dist, setpoint, front, back, left, right)
 
+        self.window.update_telemetry(
+            t, height, actual_dist, setpoint, front, back, left, right, yaw=yaw
+        )
     def run(self):
         self.window.show()
         self.drone.connect_drone()
         exit_code = self.app.exec()
+        self.stop_csv_recording()
         self.drone.disconnect_drone()
         sys.exit(exit_code)
+        
 
 if __name__ == '__main__':
     station = BaseStationApp()

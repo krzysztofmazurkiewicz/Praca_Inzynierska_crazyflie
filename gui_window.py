@@ -9,6 +9,7 @@ import pyqtgraph as pg
 
 class BaseStationGUI(QWidget):
     # Sygnały do logiki drona
+    command_toggle_recording = pyqtSignal(bool)
     command_takeoff = pyqtSignal()
     command_land = pyqtSignal()
     
@@ -187,6 +188,20 @@ class BaseStationGUI(QWidget):
         self.control_stack.addWidget(page_mission)
         
         right_layout.addWidget(self.control_stack, stretch=1)
+
+        # === PODGLĄD KĄTA YAW I NAGRYWANIE CSV ===
+        self.lbl_yaw = QLabel("Yaw: 0.0°")
+        self.lbl_yaw.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_yaw.setStyleSheet("font-weight: bold; font-size: 13px;")
+        right_layout.addWidget(self.lbl_yaw)
+
+        self.btn_record_csv = QPushButton("Nagrywaj dane (CSV)")
+        self.btn_record_csv.setCheckable(True)
+        self.btn_record_csv.setStyleSheet(
+            "background-color: #2e7d32; color: white; font-weight: bold; padding: 8px; border-radius: 4px;"
+        )
+        self.btn_record_csv.toggled.connect(self._on_record_toggled)
+        right_layout.addWidget(self.btn_record_csv)
         
         # === GLOBALNY PRZYCISK AWARYJNY I STATUS ===
         self.btn_global_emergency = QPushButton("EMERGENCY STOP")
@@ -214,6 +229,19 @@ class BaseStationGUI(QWidget):
         
         self.btn_hover.clicked.connect(self.show_main_panel)
         self.btn_land.clicked.connect(self.show_main_panel)
+
+    def _on_record_toggled(self, checked):
+        if checked:
+            self.btn_record_csv.setText("STOP Nagrywanie (CSV)")
+            self.btn_record_csv.setStyleSheet(
+                "background-color: #c62828; color: white; font-weight: bold; padding: 8px; border-radius: 4px;"
+            )
+        else:
+            self.btn_record_csv.setText("Nagrywaj dane (CSV)")
+            self.btn_record_csv.setStyleSheet(
+                "background-color: #2e7d32; color: white; font-weight: bold; padding: 8px; border-radius: 4px;"
+            )
+        self.command_toggle_recording.emit(checked)
 
     def emit_params(self):
         self.command_update_params.emit(
@@ -275,7 +303,8 @@ class BaseStationGUI(QWidget):
         self.lbl_status.setText(f"STATUS: {text}")
         self.lbl_status.setStyleSheet(f"font-weight: bold; color: {color}; font-size: 14px; margin-top: 10px;")
 
-    def update_telemetry(self, t, height, dist_actual, dist_setpoint, radar_front, radar_back, radar_left, radar_right):
+    def update_telemetry(self, t, height, dist_actual, dist_setpoint,
+                         radar_front, radar_back, radar_left, radar_right, yaw=0.0):
         self.time_data.append(t)
         self.height_data.append(height)
         self.dist_actual_data.append(dist_actual)
@@ -303,3 +332,5 @@ class BaseStationGUI(QWidget):
             self.line_setpoint_right.setValue(dist_setpoint)
             self.line_setpoint_front.setValue(dist_setpoint)
             self.line_setpoint_back.setValue(-dist_setpoint)
+
+        self.lbl_yaw.setText(f"Yaw: {yaw:.1f}°")
