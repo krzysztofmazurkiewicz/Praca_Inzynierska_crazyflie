@@ -2,3 +2,6 @@ cflib
 PyQt6
 pyqtgraph
 numpy
+sys
+os
+csv

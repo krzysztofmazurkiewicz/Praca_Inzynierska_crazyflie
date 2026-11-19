@@ -145,11 +145,11 @@ class BaseStationApp:
         elif key == Qt.Key.Key_D:
             self.drone.target_vy = -self.manual_vy
 
-        # NOWE: Obrót wokół własnej osi (Yaw) - Q w lewo, E w prawo
+        # Obrót wokół własnej osi (Yaw) - Q w lewo (+), E w prawo (-)
         elif key == Qt.Key.Key_Q:
-            self.drone.target_yaw_rate = -self.manual_yaw_rate
-        elif key == Qt.Key.Key_E:
             self.drone.target_yaw_rate = self.manual_yaw_rate
+        elif key == Qt.Key.Key_E:
+            self.drone.target_yaw_rate = -self.manual_yaw_rate
 
     def handle_key_release(self, event):
         # Ignorujemy auto-repeat, żeby przytrzymany klawisz nie "szarpał" zerowaniem prędkości
