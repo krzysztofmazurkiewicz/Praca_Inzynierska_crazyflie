@@ -34,7 +34,8 @@ class BaseStationApp:
     def connect_signals(self):
         self.window.command_takeoff.connect(self.takeoff)
         self.window.command_land.connect(self.land)
-        self.window.command_start_wall_following.connect(self.start_wall_following)
+        self.window.command_enter_wall_following.connect(self.enter_wall_following)
+        self.window.command_update_mission.connect(self.update_mission)
         
         self.window.command_hover.connect(self.hover_drone)
         self.window.command_update_height.connect(self.update_hover_height)
@@ -117,20 +118,25 @@ class BaseStationApp:
         self.is_wall_following = False
         self.drone.command_land()
         self.window.set_flight_status("LĄDOWANIE...", "orange")
+        self.wall_follower.clear_mission()
 
-    def start_wall_following(self, approach, follow):
-        print(f"Aktywacja: Podejście do ściany '{approach}', następnie kierunek lotu: '{follow}'")
+    def enter_wall_following(self):
+        """Wejście w panel wyboru: dron zawisa w miejscu i czeka na wybranie obu opcji."""
+        print("Tryb śledzenia otwarty: is_ready = False (oczekiwanie na wybór ściany i kierunku)")
         self.is_wall_following = True
+        self.wall_follower.clear_mission()
         
-        # Wysłanie komendy inicjującej z parametrami, które kliknięto w GUI
-        self.wall_follower.set_mission(approach_wall=approach, follow_direction=follow)
-        self.drone.target_vx = 0.0 
-        self.window.set_flight_status(f"ŚLEDZENIE ({approach.upper()} -> {follow.upper()})", "purple")
+        # Bezpieczny zawis w trakcie wybierania
+        self.drone.target_vx = 0.0
+        self.drone.target_vy = 0.0
+        self.drone.target_yaw_rate = 0.0
+        
+        self.window.set_flight_status("WYBIERZ ŚCIANĘ I KIERUNEK", "orange")
 
     def update_mission(self, approach, follow):
-        """Funkcja reagująca na klikanie w panelu krzyżaka podczas lotu"""
+        """Uruchamia lot dopiero, gdy użytkownik wybrał i ścianę, i kierunek."""
         if self.is_wall_following:
-            print(f"Aktualizacja lotu na żywo: Approach='{approach}', Follow='{follow}'")
+            print(f"Misja gotowa (is_ready = True): Approach='{approach}', Follow='{follow}'")
             self.wall_follower.set_mission(approach_wall=approach, follow_direction=follow)
             self.window.set_flight_status(f"ŚLEDZENIE ({approach.upper()} -> {follow.upper()})", "purple")
 
@@ -142,6 +148,7 @@ class BaseStationApp:
         self.drone.target_yaw_rate = 0.0
         self.drone.target_z = target_h
         self.window.set_flight_status(f"W ZAWISIE ({target_h}m)", "blue")
+        self.wall_follower.clear_mission()
 
     def update_hover_height(self, height):
         if self.drone.target_z > 0.0:
@@ -153,6 +160,7 @@ class BaseStationApp:
         self.is_wall_following = False
         self.drone.command_stop() 
         self.window.set_flight_status("ZATRZYMANO AWARYJNIE", "red")
+        self.wall_follower.clear_mission()
 
     def update_pi_params(self, kp, ki, setpoint):
         self.wall_follower.update_params(kp, ki, setpoint)
@@ -160,17 +168,22 @@ class BaseStationApp:
     def handle_telemetry(self, t, height, front, back, left, right):
         setpoint = self.wall_follower.setpoint
         
-        # Wybór odczytu do narysowania na żółtym wykresie w GUI
-        actual_dist = right if self.wall_follower.approach_wall == "right" else left
+        # Dynamiczny wybór wykresu PV zgodnie z aktualnie wybraną ścianą (domyślnie lewa)
+        sensor_map = {"front": front, "back": back, "left": left, "right": right}
+        actual_dist = sensor_map.get(self.wall_follower.approach_wall, left)
         
-        if self.is_wall_following:
-            # POPRAWKA: Przekazujemy wszystkie 4 odczyty z radarów (front, back, left, right)
-            # i przypisujemy 3 zwracane wektory przestrzenne (vx, vy, yaw_rate)
+        # Pętla sterująca działa wyłącznie wtedy, gdy is_ready == True
+        if self.is_wall_following and self.wall_follower.is_ready:
             vx, vy, yaw = self.wall_follower.compute(front, back, left, right)
-            
             self.drone.target_vx = vx
             self.drone.target_vy = vy
             self.drone.target_yaw_rate = yaw
+
+        # LOGIKA LĄDOWANIA I OMINIĘCIA EFEKTU ZIEMI[cite: 8]
+        if self.drone.target_z == 0.0 and height < 0.05:
+            if self.drone.target_vx == 0.0 and self.drone.target_vy == 0.0:
+                print(f"Pułap {height:.3f} m osiągnięty. Odcięcie silników (Ground Effect).")
+                self.drone.command_stop()
             
         self.window.update_telemetry(t, height, actual_dist, setpoint, front, back, left, right)
 

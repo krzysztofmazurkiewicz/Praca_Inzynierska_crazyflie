@@ -12,7 +12,8 @@ class BaseStationGUI(QWidget):
     command_takeoff = pyqtSignal()
     command_land = pyqtSignal()
     
-    command_start_wall_following = pyqtSignal(str, str)
+    # NOWE: Osobny sygnał wejścia w panel wyboru i sygnał pełnego wyboru misji
+    command_enter_wall_following = pyqtSignal()
     command_update_mission = pyqtSignal(str, str)
     
     command_hover = pyqtSignal()
@@ -58,29 +59,23 @@ class BaseStationGUI(QWidget):
         self.scatter_drone.addPoints([{'pos': (0, 0)}])
         self.scatter_sensors = pg.ScatterPlotItem(size=10, brush=pg.mkBrush(0, 255, 0, 255))
         
-        # POPRAWKA: Wirtualna ściana (Zadana odległość - Setpoint) tworząca kwadrat
+        # Kwadrat zadanej odległości
         pen_wall = pg.mkPen(color='r', width=2, style=Qt.PenStyle.DashLine)
-        
-        # Dwie linie pionowe (lewo, prawo)
         self.line_setpoint_left = pg.InfiniteLine(angle=90, pen=pen_wall)
         self.line_setpoint_right = pg.InfiniteLine(angle=90, pen=pen_wall)
-        
-        # Dwie linie poziome (przód, tył)
         self.line_setpoint_front = pg.InfiniteLine(angle=0, pen=pen_wall)
         self.line_setpoint_back = pg.InfiniteLine(angle=0, pen=pen_wall)
         
-        # Dodanie wszystkich 4 linii do radaru
         self.radar_plot.addItem(self.line_setpoint_left)
         self.radar_plot.addItem(self.line_setpoint_right)
         self.radar_plot.addItem(self.line_setpoint_front)
         self.radar_plot.addItem(self.line_setpoint_back)
-        
         self.radar_plot.addItem(self.scatter_drone)
         self.radar_plot.addItem(self.scatter_sensors)
         
         right_layout.addWidget(self.radar_plot, stretch=2)
         
-        # --- STACKED WIDGET DLA PANELU STEROWANIA (Zmienne ekrany) ---
+        # --- STACKED WIDGET DLA PANELU STEROWANIA ---
         self.control_stack = QStackedWidget()
         
         # === STRONA 1: Główny Panel Sterowania ===
@@ -139,15 +134,19 @@ class BaseStationGUI(QWidget):
         
         self.control_stack.addWidget(page_main)
         
-        # === STRONA 2: Panel Misji (6 przycisków krzyżaka) ===
+        # === STRONA 2: Panel Misji (6 przycisków bez domyślnego wyboru) ===
         page_mission = QGroupBox("Zarządzanie Misją (Wall Follow)")
         mission_layout = QGridLayout(page_mission)
         
+        mission_btn_style = (
+            "QPushButton:checked { background-color: #2ecc71; color: white; font-weight: bold; }"
+        )
+        
         self.btn_dir_left = QPushButton("Śledź w LEWO")
         self.btn_dir_right = QPushButton("Śledź w PRAWO")
-        self.btn_dir_left.setCheckable(True)
-        self.btn_dir_right.setCheckable(True)
-        self.btn_dir_left.setChecked(True)
+        for btn in (self.btn_dir_left, self.btn_dir_right):
+            btn.setCheckable(True)
+            btn.setStyleSheet(mission_btn_style)
         
         self.group_dir = QButtonGroup()
         self.group_dir.addButton(self.btn_dir_left)
@@ -158,11 +157,10 @@ class BaseStationGUI(QWidget):
         self.btn_app_left = QPushButton("Ściana Lewa")
         self.btn_app_right = QPushButton("Ściana Prawa")
         
-        for btn in [self.btn_app_front, self.btn_app_back, self.btn_app_left, self.btn_app_right]:
+        for btn in (self.btn_app_front, self.btn_app_back, self.btn_app_left, self.btn_app_right):
             btn.setCheckable(True)
-            btn.setMinimumHeight(35) 
-            
-        self.btn_app_front.setChecked(True)
+            btn.setMinimumHeight(35)
+            btn.setStyleSheet(mission_btn_style)
         
         self.group_app = QButtonGroup()
         self.group_app.addButton(self.btn_app_front)
@@ -182,15 +180,15 @@ class BaseStationGUI(QWidget):
         self.btn_exit_mission.clicked.connect(self.stop_mission_ui)
         mission_layout.addWidget(self.btn_exit_mission, 4, 0, 1, 3)
         
-        self.group_dir.buttonClicked.connect(lambda: self.emit_mission_update(is_start=False))
-        self.group_app.buttonClicked.connect(lambda: self.emit_mission_update(is_start=False))
+        # Każde kliknięcie sprawdza, czy mamy już komplet (ściana + kierunek)
+        self.group_dir.buttonClicked.connect(self.check_and_emit_mission)
+        self.group_app.buttonClicked.connect(self.check_and_emit_mission)
         
         self.control_stack.addWidget(page_mission)
         
-        # Dodanie stacka kontrolnego do układu prawego
         right_layout.addWidget(self.control_stack, stretch=1)
         
-        # === NOWE: GLOBALNY PRZYCISK AWARYJNY I STATUS ===
+        # === GLOBALNY PRZYCISK AWARYJNY I STATUS ===
         self.btn_global_emergency = QPushButton("EMERGENCY STOP")
         self.btn_global_emergency.setStyleSheet(
             "background-color: red; color: white; font-weight: bold; font-size: 16px; padding: 12px; border-radius: 5px;"
@@ -204,7 +202,6 @@ class BaseStationGUI(QWidget):
         self.lbl_status.setStyleSheet("font-weight: bold; color: gray; font-size: 14px; margin-top: 10px;")
         right_layout.addWidget(self.lbl_status)
         
-        # Scalenie do głównego
         main_layout.addLayout(left_layout, stretch=2)
         main_layout.addLayout(right_layout, stretch=1)
         
@@ -226,29 +223,53 @@ class BaseStationGUI(QWidget):
     def emit_height(self):
         self.command_update_height.emit(self.spin_hover_height.value())
 
+    def reset_mission_buttons(self):
+        """Odznacza wszystkie 6 przycisków misji (wymaga chwilowego wyłączenia exclusivity)."""
+        for group in (self.group_dir, self.group_app):
+            group.setExclusive(False)
+            for btn in group.buttons():
+                btn.setChecked(False)
+            group.setExclusive(True)
+
     def start_mission_ui(self):
-        self.control_stack.setCurrentIndex(1) 
-        self.emit_mission_update(is_start=True)
+        """Otwiera panel wyboru bez aktywowania lotu."""
+        self.reset_mission_buttons()
+        self.control_stack.setCurrentIndex(1)
+        self.command_enter_wall_following.emit()
 
     def stop_mission_ui(self):
+        self.reset_mission_buttons()
         self.control_stack.setCurrentIndex(0) 
         self.command_hover.emit() 
 
     def show_main_panel(self):
+        self.reset_mission_buttons()
         self.control_stack.setCurrentIndex(0)
 
-    def emit_mission_update(self, is_start=False):
-        follow_dir = "left" if self.btn_dir_left.isChecked() else "right"
+    def check_and_emit_mission(self):
+        """Emituje komendę lotu dopiero wtedy, gdy wybrano zarówno ścianę, jak i kierunek."""
+        follow_dir = None
+        if self.btn_dir_left.isChecked():
+            follow_dir = "left"
+        elif self.btn_dir_right.isChecked():
+            follow_dir = "right"
         
-        if self.btn_app_front.isChecked(): approach = "front"
-        elif self.btn_app_back.isChecked(): approach = "back"
-        elif self.btn_app_left.isChecked(): approach = "left"
-        elif self.btn_app_right.isChecked(): approach = "right"
+        approach = None
+        if self.btn_app_front.isChecked():
+            approach = "front"
+        elif self.btn_app_back.isChecked():
+            approach = "back"
+        elif self.btn_app_left.isChecked():
+            approach = "left"
+        elif self.btn_app_right.isChecked():
+            approach = "right"
         
-        if is_start:
-            self.command_start_wall_following.emit(approach, follow_dir)
-        else:
+        if approach is not None and follow_dir is not None:
             self.command_update_mission.emit(approach, follow_dir)
+        elif approach is not None:
+            self.set_flight_status(f"ŚCIANA: {approach.upper()} -> wybierz kierunek!", "orange")
+        elif follow_dir is not None:
+            self.set_flight_status(f"KIERUNEK: {follow_dir.upper()} -> wybierz ścianę!", "orange")
 
     def set_flight_status(self, text, color="black"):
         self.lbl_status.setText(f"STATUS: {text}")
@@ -277,7 +298,6 @@ class BaseStationGUI(QWidget):
         if radar_left is not None: radar_points.append({'pos': (-radar_left, 0)})
         self.scatter_sensors.setData(radar_points)
         
-        # POPRAWKA: Rozsuwamy wszystkie 4 linie od centrum na zadaną odległość, budując kwadrat
         if dist_setpoint is not None:
             self.line_setpoint_left.setValue(-dist_setpoint)
             self.line_setpoint_right.setValue(dist_setpoint)
