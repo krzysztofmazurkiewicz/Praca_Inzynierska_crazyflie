@@ -1,14 +1,15 @@
+# drone_manager.py
 import time
 import cflib.crtp
 from cflib.crazyflie import Crazyflie
 from cflib.crazyflie.log import LogConfig
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer
 
+
 class DroneManager(QObject):
-    # Sygnały komunikujące się z głównym oknem
-    # Zwraca: (czas_od_startu, z, front, back, left, right, yaw)
-    telemetry_signal = pyqtSignal(float, float, float, float, float, float, float)
-    connection_status_signal = pyqtSignal(str) 
+    # Zwraca: (czas_od_startu, z, front, back, left, right, yaw, vbat)
+    telemetry_signal = pyqtSignal(float, float, float, float, float, float, float, float)
+    connection_status_signal = pyqtSignal(str)
 
     def __init__(self, uri):
         super().__init__()
@@ -16,7 +17,7 @@ class DroneManager(QObject):
         self.cf = Crazyflie(rw_cache='./cache')
         self.is_connected = False
         self.start_time = 0.0
-        
+
         # Aktualne komendy do wysyłania w pętli (vx, vy, yaw_rate, z_distance)
         self.target_vx = 0.0
         self.target_vy = 0.0
@@ -24,7 +25,7 @@ class DroneManager(QObject):
         self.target_z = 0.0
         self.current_z = 0.0
 
-        # Zmienne do obsługi inteligentnego lądowania (Ground effect)
+        # Zmienne do obsługi lądowania (ominiecie Ground Effect)
         self.is_landing = False
         self.actual_z = 0.0
 
@@ -33,8 +34,8 @@ class DroneManager(QObject):
         self.cf.disconnected.add_callback(self._disconnected)
         self.cf.connection_failed.add_callback(self._connection_failed)
         self.cf.connection_lost.add_callback(self._connection_lost)
-        
-        # Timer zapobiegający odcięciu drona (Watchdog) - wysyła komendy 10x na sekundę
+
+        # Timer podtrzymujący połączenie (Watchdog) - 20 Hz (co 50 ms)
         self.control_timer = QTimer()
         self.control_timer.timeout.connect(self._send_current_setpoint)
         self.control_timer.start(50)
@@ -44,16 +45,16 @@ class DroneManager(QObject):
         self.cf.open_link(self.uri)
 
     def disconnect_drone(self):
+        """Bezpieczne rozłączenie wywoływane z głównego wątku przy zamykaniu aplikacji."""
+        self.control_timer.stop()
         if self.is_connected:
-            self.control_timer.stop()
             self.cf.close_link()
 
     def command_takeoff(self, height):
         if self.is_connected:
-            self.is_landing = False # Zabezpieczenie flagi lądowania
+            self.is_landing = False
             self.cf.supervisor.send_arming_request(True)
             self.target_z = height
-            # NIE zerujemy current_z, zacznie płynnie rosnąć w pętli
             self.target_vx = 0.0
             self.target_vy = 0.0
             self.target_yaw_rate = 0.0
@@ -61,71 +62,68 @@ class DroneManager(QObject):
 
     def command_land(self):
         if self.is_connected:
-            self.is_landing = True # Aktywacja procedury lądowania
-            # Rampa zadziała również przy lądowaniu - dron będzie płynnie osiadał
-            self.target_z = 0.0 
+            self.is_landing = True
+            self.target_z = 0.0
             self.target_vx = 0.0
             self.target_vy = 0.0
             self.target_yaw_rate = 0.0
             print(">>> LĄDOWANIE: Zniżam pułap")
 
     def command_stop(self):
-        """Awaryjne rozbrojenie silników (Kill Switch)"""
+        """Awaryjne rozbrojenie silników (Kill Switch)."""
         if self.is_connected:
             self.cf.supervisor.send_arming_request(False)
             self.target_vx = 0.0
             self.target_vy = 0.0
             self.target_yaw_rate = 0.0
             self.target_z = 0.0
-            self.current_z = 0.0 # Natychmiastowe zerowanie dla bezpieczeństwa
-            self.is_landing = False # Reset flagi
+            self.current_z = 0.0
+            self.is_landing = False
             print(">>> STOP: Silniki ROZBROJONE awaryjnie")
 
     def _send_current_setpoint(self):
         """Wysyła aktualnie zadaną prędkość i wysokość z łagodnym narastaniem (Soft-start)."""
         if self.is_connected:
-            # Sprawdzenie warunku odcięcia silników (Ground effect prevention)
+            # Odcięcie silników przy samej podłodze (ochrona przed efektem ziemi)
             if self.is_landing and self.actual_z <= 0.02:
-                print(f">>> LĄDOWANIE: Osiągnięto pułap {self.actual_z:.3f}m. Odcinam silniki!")
-                self.command_stop() # Wywołuje rozbrojenie i zeruje setpointy
-                return # Przerywamy dalsze wysyłanie setpointów w tym cyklu
+                print(f">>> LĄDOWANIE: Osiągnięto pułap {self.actual_z:.3f} m. Odcinam silniki!")
+                self.command_stop()
+                return
 
-            # Obliczanie różnicy między docelową a obecną wysyłaną wysokością
             dz = self.target_z - self.current_z
-            
-            # Maksymalny skok wysokości na jedno wywołanie timera (co 100 ms)
-            # 0.015 m na 100ms = 0.15 m/s prędkości wznoszenia/opadania (bardzo płynnie)
+            # 0.0015 m co 50 ms = 0.03 m/s (płynne wznoszenie i opadanie)
             max_z_step = 0.0015
-            
+
             if dz > max_z_step:
                 self.current_z += max_z_step
             elif dz < -max_z_step:
                 self.current_z -= max_z_step
             else:
                 self.current_z = self.target_z
-                
-            if self.target_z > 0 or self.current_z > 0:
-                print(f"Wysyłam do drona: Z={self.current_z:.3f} m, VY={self.target_vy}")
-                
+
             self.cf.commander.send_hover_setpoint(
                 self.target_vx, self.target_vy, self.target_yaw_rate, self.current_z
             )
 
-    # --- Callbacks dla cflib ---
-    
+    # --- Callbacks dla cflib (wywoływane z wątku tła - NIE zatrzymywać tu QTimer!) ---
+
     def _connected(self, link_uri):
         self.is_connected = True
         self.start_time = time.time()
+        self.target_z = 0.0
+        self.current_z = 0.0
+        self.is_landing = False
         self.connection_status_signal.emit("Połączono!")
         self._setup_logging()
-        
-        # Dron odblokowuje silniki, czekamy na komendy
-        self.target_z = 0.0
-        # Startujemy pętlę sterującą
 
     def _disconnected(self, link_uri):
         self.is_connected = False
-        self.control_timer.stop()
+        self.target_vx = 0.0
+        self.target_vy = 0.0
+        self.target_yaw_rate = 0.0
+        self.target_z = 0.0
+        self.current_z = 0.0
+        self.is_landing = False
         self.connection_status_signal.emit("Rozłączono")
 
     def _connection_failed(self, link_uri, msg):
@@ -133,19 +131,25 @@ class DroneManager(QObject):
 
     def _connection_lost(self, link_uri, msg):
         self.is_connected = False
-        self.control_timer.stop()
+        self.target_vx = 0.0
+        self.target_vy = 0.0
+        self.target_yaw_rate = 0.0
+        self.target_z = 0.0
+        self.current_z = 0.0
+        self.is_landing = False
         self.connection_status_signal.emit(f"Utracono połączenie: {msg}")
 
     # --- Logowanie telemetrii ---
 
     def _setup_logging(self):
-        # Definiujemy grupę danych do pobierania co 50 ms (20 Hz)
+        # Pakiet 20 bajtów (limit CRTP LogConfig to 26 bajtów), odświeżanie 20 Hz
         self.log_conf = LogConfig(name='Telemetry', period_in_ms=50)
-        
-        # Wysokość Z oraz kąt obrotu Yaw (estymowane po filtrze Kalmana)
+
+        # Estymata wysokości Z, kąta Yaw oraz napięcie akumulatora [V]
         self.log_conf.add_variable('stateEstimate.z', 'float')
         self.log_conf.add_variable('stateEstimate.yaw', 'float')
-        
+        self.log_conf.add_variable('pm.vbat', 'float')
+
         # Pomiary ToF Multi-ranger (w milimetrach)
         self.log_conf.add_variable('range.front', 'uint16_t')
         self.log_conf.add_variable('range.back', 'uint16_t')
@@ -160,18 +164,19 @@ class DroneManager(QObject):
             print(f"Błąd logowania: {e}")
 
     def _log_data_received(self, timestamp, data, logconf):
-        """Odbieranie fizycznych danych i wysyłka przez sygnał do GUI"""
+        """Odbieranie fizycznych danych i wysyłka przez sygnał do głównego wątku GUI."""
         t = time.time() - self.start_time
 
         z = data.get('stateEstimate.z', 0.0)
-        self.actual_z = z  # Zapisujemy rzeczywistą wysokość do pętli sterującej
+        self.actual_z = z
 
-        # Konwersja na metry
+        yaw = data.get('stateEstimate.yaw', 0.0)
+        vbat = data.get('pm.vbat', 0.0)
+
+        # Konwersja mm -> m
         front = data.get('range.front', 0) / 1000.0
         back = data.get('range.back', 0) / 1000.0
         left = data.get('range.left', 0) / 1000.0
         right = data.get('range.right', 0) / 1000.0
-        yaw = data.get('stateEstimate.yaw', 0.0)
 
-        # Emitujemy sygnał - zostanie przechwycony w głównym wątku
-        self.telemetry_signal.emit(t, z, front, back, left, right, yaw)
+        self.telemetry_signal.emit(t, z, front, back, left, right, yaw, vbat)

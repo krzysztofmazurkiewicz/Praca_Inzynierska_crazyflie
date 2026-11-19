@@ -78,7 +78,8 @@ class BaseStationApp:
                 "front_m",
                 "back_m",
                 "left_m",
-                "right_m"
+                "right_m",
+                "vbat_v"
             ])
             self.rec_start_t = None
             self.is_recording = True
@@ -103,18 +104,16 @@ class BaseStationApp:
         self.manual_yaw_rate = 45.0   # stopnie/sekundę (deg/s)
         self.manual_z_step = 0.05     # Skok zmiany wysokości klawiszami (m)
 
-        # Zastępujemy domyślne zdarzenia klawiatury w oknie naszymi funkcjami
         self.window.keyPressEvent = self.handle_key_press
         self.window.keyReleaseEvent = self.handle_key_release
 
     def handle_key_press(self, event):
-        # Klawiatura działa tylko wtedy, gdy NIE śledzimy ściany (tryb Manual Override)
         if self.is_wall_following:
             return
 
         key = event.key()
 
-        # Góra / Dół (Shift / Ctrl) - dopuszczamy powtarzanie przy przytrzymaniu
+        # Góra / Dół (Shift / Ctrl)
         if key == Qt.Key.Key_Shift:
             new_z = min(self.drone.target_z + self.manual_z_step, 1.5)
             self.drone.target_z = new_z
@@ -126,7 +125,6 @@ class BaseStationApp:
             self.window.spin_hover_height.setValue(new_z)
             return
 
-        # Ignorujemy systemowy auto-repeat dla płynnego ruchu i obrotu
         if event.isAutoRepeat():
             return
 
@@ -149,7 +147,6 @@ class BaseStationApp:
             self.drone.target_yaw_rate = -self.manual_yaw_rate
 
     def handle_key_release(self, event):
-        # Ignorujemy auto-repeat, żeby przytrzymany klawisz nie "szarpał" zerowaniem prędkości
         if self.is_wall_following or event.isAutoRepeat():
             return
 
@@ -162,7 +159,8 @@ class BaseStationApp:
             self.drone.target_yaw_rate = 0.0
 
     def handle_connection_status(self, msg):
-        self.window.setWindowTitle(f"{config.WINDOW_TITLE} | Status: {msg}")
+        short_msg = msg.split('\n')[0]
+        self.window.setWindowTitle(f"{config.WINDOW_TITLE} | Status: {short_msg}")
         if "Połączono!" in msg:
             self.window.set_flight_status("POŁĄCZONO - Gotowy", "green")
         elif "Rozłączono" in msg or "Utracono" in msg or "Błąd" in msg:
@@ -185,7 +183,6 @@ class BaseStationApp:
         self.is_wall_following = True
         self.wall_follower.clear_mission()
 
-        # Bezpieczny zawis w trakcie wybierania
         self.drone.target_vx = 0.0
         self.drone.target_vy = 0.0
         self.drone.target_yaw_rate = 0.0
@@ -224,7 +221,7 @@ class BaseStationApp:
     def update_pi_params(self, kp, ki, setpoint):
         self.wall_follower.update_params(kp, ki, setpoint)
 
-    def handle_telemetry(self, t, height, front, back, left, right, yaw):
+    def handle_telemetry(self, t, height, front, back, left, right, yaw, vbat):
         setpoint = self.wall_follower.setpoint
         sensor_map = {"front": front, "back": back, "left": left, "right": right}
         actual_dist = sensor_map.get(self.wall_follower.approach_wall, left)
@@ -263,6 +260,7 @@ class BaseStationApp:
                 f"{back:.3f}",
                 f"{left:.3f}",
                 f"{right:.3f}",
+                f"{vbat:.3f}",
             ])
 
         # LOGIKA LĄDOWANIA I OMINIĘCIA EFEKTU ZIEMI
@@ -272,7 +270,8 @@ class BaseStationApp:
                 self.drone.command_stop()
 
         self.window.update_telemetry(
-            t, height, actual_dist, setpoint, front, back, left, right, yaw=yaw
+            t, height, actual_dist, setpoint, front, back, left, right,
+            yaw=yaw, vbat=vbat
         )
 
     def run(self):

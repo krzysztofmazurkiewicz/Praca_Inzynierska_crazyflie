@@ -20,15 +20,15 @@ class WallFollowerPI:
         self.max_integral = 0.5
 
         # Regulator P kąta obrotu Yaw (pętla zamknięta bez długiego „ogona”)
-        self.kp_yaw = 1.3            # Wzmocnienie podczas obrotu o 90° [(deg/s)/deg]
-        self.kp_yaw_hold = 1.2       # Trzymanie kursu w trakcie APPROACH / FOLLOW / BRAKE
-        self.turn_yaw_rate = 45.0    # Maksymalna prędkość kątowa w TURN [deg/s]
+        self.kp_yaw = 1.3              # Wzmocnienie podczas obrotu o 90° [(deg/s)/deg]
+        self.kp_yaw_hold = 1.2         # Trzymanie kursu w trakcie APPROACH / FOLLOW / BRAKE
+        self.turn_yaw_rate = 45.0      # Maksymalna prędkość kątowa w TURN [deg/s]
         self.min_turn_yaw_rate = 10.0  # Minimalna prędkość obrotu poza tolerancją [deg/s]
-        self.hold_yaw_rate = 20.0    # Maksymalna korekta kursu w FOLLOW [deg/s]
-        self.yaw_tolerance = 3.5     # Pas tolerancji zakończenia obrotu [deg]
-        self.yaw_hold_deadband = 1.5 # Strefa martwa trzymania kursu [deg]
-        self.yaw_settle_time = 0.15  # Czas utrzymania w tolerancji [s]
-        self.turn_timeout = 3.2      # Limit czasu pojedynczego obrotu [s]
+        self.hold_yaw_rate = 20.0      # Maksymalna korekta kursu w FOLLOW [deg/s]
+        self.yaw_tolerance = 3.5       # Pas tolerancji zakończenia obrotu [deg]
+        self.yaw_hold_deadband = 1.5   # Strefa martwa trzymania kursu [deg]
+        self.yaw_settle_time = 0.15    # Czas utrzymania w tolerancji [s]
+        self.turn_timeout = 3.2        # Limit czasu pojedynczego obrotu [s]
 
         # Margines wykrywania rogu i tarcza antykolizyjna podczas obrotu
         self.corner_trigger_margin = 0.10  # Wykrywaj róg wcześniej (np. 0.60 m przy SP=0.50 m)
@@ -255,7 +255,7 @@ class WallFollowerPI:
                 )
 
         elif self.state == "TURN":
-            # Podczas obrotu tarcza 360° aktywnie pilnuje, by dron nie zdryfował w ścianę!
+            # Podczas obrotu tarcza 360° aktywnie pilnuje, by dron nie zdryfował w ścianę
             vx, vy = self._compute_safety_repulsion(front_dist, back_dist, left_dist, right_dist)
 
             yaw_err = self._wrap_angle(self.target_yaw - current_yaw)
@@ -268,7 +268,6 @@ class WallFollowerPI:
                 self.turn_settled_since = None
                 settled = False
                 raw_rate = self.kp_yaw * yaw_err
-                # Minimalna prędkość eliminuje 2-sekundowe „pełzanie” pod koniec obrotu
                 if abs(raw_rate) < self.min_turn_yaw_rate:
                     raw_rate = self.min_turn_yaw_rate if yaw_err > 0 else -self.min_turn_yaw_rate
                 yaw_rate = max(min(raw_rate, self.turn_yaw_rate), -self.turn_yaw_rate)
