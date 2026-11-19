@@ -37,7 +37,7 @@ class DroneManager(QObject):
         # Timer zapobiegający odcięciu drona (Watchdog) - wysyła komendy 10x na sekundę
         self.control_timer = QTimer()
         self.control_timer.timeout.connect(self._send_current_setpoint)
-        self.control_timer.start(100)
+        self.control_timer.start(50)
 
     def connect_drone(self):
         self.connection_status_signal.emit("Łączenie...")
@@ -95,7 +95,7 @@ class DroneManager(QObject):
             
             # Maksymalny skok wysokości na jedno wywołanie timera (co 100 ms)
             # 0.015 m na 100ms = 0.15 m/s prędkości wznoszenia/opadania (bardzo płynnie)
-            max_z_step = 0.003
+            max_z_step = 0.0015
             
             if dz > max_z_step:
                 self.current_z += max_z_step

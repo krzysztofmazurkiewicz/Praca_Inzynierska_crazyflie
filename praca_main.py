@@ -1,9 +1,9 @@
 # praca_main.py
 import sys
-import cflib.crtp
 import os
 import csv
 from datetime import datetime
+import cflib.crtp
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt
 from gui_window import BaseStationGUI
@@ -11,60 +11,56 @@ from drone_manager import DroneManager
 from wall_follower import WallFollowerPI
 import config
 
+
 class BaseStationApp:
     def __init__(self):
         self.app = QApplication(sys.argv)
         cflib.crtp.init_drivers()
-        
+
         self.window = BaseStationGUI()
         self.window.setWindowTitle(config.WINDOW_TITLE)
         self.window.resize(config.WINDOW_WIDTH, config.WINDOW_HEIGHT)
-        
+
         self.drone = DroneManager(config.URI)
         self.wall_follower = WallFollowerPI()
-        self.is_wall_following = False 
-        
+        self.is_wall_following = False
+
+        # Rejestrator danych CSV
+        self.is_recording = False
+        self.csv_file = None
+        self.csv_writer = None
+        self.rec_start_t = None
+
         # Inicjalizacja domyślnych wartości z GUI
         self.wall_follower.update_params(
             self.window.spin_kp.value(),
             self.window.spin_ki.value(),
             self.window.spin_setpoint.value()
         )
-        
+
         self.connect_signals()
         self.setup_keyboard_control()
 
-        self.is_recording = False
-        self.csv_file = None
-        self.csv_writer = None
-        self.rec_start_t = None
-        
     def connect_signals(self):
         self.window.command_takeoff.connect(self.takeoff)
         self.window.command_land.connect(self.land)
         self.window.command_enter_wall_following.connect(self.enter_wall_following)
         self.window.command_update_mission.connect(self.update_mission)
-        
+
         self.window.command_hover.connect(self.hover_drone)
         self.window.command_update_height.connect(self.update_hover_height)
         self.window.command_emergency_stop.connect(self.emergency_stop)
         self.window.command_update_params.connect(self.update_pi_params)
-        
+        self.window.command_toggle_recording.connect(self.toggle_csv_recording)
+
         self.drone.telemetry_signal.connect(self.handle_telemetry)
         self.drone.connection_status_signal.connect(self.handle_connection_status)
-
-        # Aktualizacja Nastaw PI
-        self.window.command_update_params.connect(self.update_pi_params)
-        
-        # NOWE: Zmiana konfiguracji z panelu krzyżaka
-        self.window.command_update_mission.connect(self.update_mission)
-        self.window.command_toggle_recording.connect(self.toggle_csv_recording)
 
     def toggle_csv_recording(self, active):
         if active:
             os.makedirs("logs", exist_ok=True)
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            filepath = os.path.join("logs", f"yaw_open_loop_{timestamp}.csv")
+            filepath = os.path.join("logs", f"yaw_closed_loop_{timestamp}.csv")
 
             self.csv_file = open(filepath, mode="w", newline="", encoding="utf-8")
             self.csv_writer = csv.writer(self.csv_file)
@@ -74,6 +70,7 @@ class BaseStationApp:
                 "mode",
                 "fsm_state",
                 "yaw_deg",
+                "target_yaw_deg",
                 "target_yaw_rate_deg_s",
                 "target_vx_ms",
                 "target_vy_ms",
@@ -166,7 +163,6 @@ class BaseStationApp:
 
     def handle_connection_status(self, msg):
         self.window.setWindowTitle(f"{config.WINDOW_TITLE} | Status: {msg}")
-        short_msg = msg.split('\n')[0]
         if "Połączono!" in msg:
             self.window.set_flight_status("POŁĄCZONO - Gotowy", "green")
         elif "Rozłączono" in msg or "Utracono" in msg or "Błąd" in msg:
@@ -188,12 +184,12 @@ class BaseStationApp:
         print("Tryb śledzenia otwarty: is_ready = False (oczekiwanie na wybór ściany i kierunku)")
         self.is_wall_following = True
         self.wall_follower.clear_mission()
-        
+
         # Bezpieczny zawis w trakcie wybierania
         self.drone.target_vx = 0.0
         self.drone.target_vy = 0.0
         self.drone.target_yaw_rate = 0.0
-        
+
         self.window.set_flight_status("WYBIERZ ŚCIANĘ I KIERUNEK", "orange")
 
     def update_mission(self, approach, follow):
@@ -221,7 +217,7 @@ class BaseStationApp:
 
     def emergency_stop(self):
         self.is_wall_following = False
-        self.drone.command_stop() 
+        self.drone.command_stop()
         self.window.set_flight_status("ZATRZYMANO AWARYJNIE", "red")
         self.wall_follower.clear_mission()
 
@@ -234,7 +230,7 @@ class BaseStationApp:
         actual_dist = sensor_map.get(self.wall_follower.approach_wall, left)
 
         if self.is_wall_following and self.wall_follower.is_ready:
-            vx, vy, yaw_cmd = self.wall_follower.compute(front, back, left, right)
+            vx, vy, yaw_cmd = self.wall_follower.compute(front, back, left, right, yaw)
             self.drone.target_vx = vx
             self.drone.target_vy = vy
             self.drone.target_yaw_rate = yaw_cmd
@@ -246,6 +242,11 @@ class BaseStationApp:
             t_rel = t - self.rec_start_t
             mode = "WALL_FOLLOW" if (self.is_wall_following and self.wall_follower.is_ready) else "MANUAL"
             fsm_state = self.wall_follower.state if mode == "WALL_FOLLOW" else "IDLE"
+            target_yaw_str = (
+                f"{self.wall_follower.target_yaw:.3f}"
+                if self.wall_follower.target_yaw is not None
+                else ""
+            )
 
             self.csv_writer.writerow([
                 f"{t_rel:.3f}",
@@ -253,6 +254,7 @@ class BaseStationApp:
                 mode,
                 fsm_state,
                 f"{yaw:.3f}",
+                target_yaw_str,
                 f"{self.drone.target_yaw_rate:.2f}",
                 f"{self.drone.target_vx:.3f}",
                 f"{self.drone.target_vy:.3f}",
@@ -272,6 +274,7 @@ class BaseStationApp:
         self.window.update_telemetry(
             t, height, actual_dist, setpoint, front, back, left, right, yaw=yaw
         )
+
     def run(self):
         self.window.show()
         self.drone.connect_drone()
@@ -279,7 +282,7 @@ class BaseStationApp:
         self.stop_csv_recording()
         self.drone.disconnect_drone()
         sys.exit(exit_code)
-        
+
 
 if __name__ == '__main__':
     station = BaseStationApp()
