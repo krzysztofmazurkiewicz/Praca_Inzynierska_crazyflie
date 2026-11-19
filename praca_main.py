@@ -53,10 +53,11 @@ class BaseStationApp:
 
     def setup_keyboard_control(self):
         # Parametry prędkości dla trybu ręcznego
-        self.manual_vx = 0.3  # m/s
-        self.manual_vy = 0.3  # m/s
-        self.manual_z_step = 0.1 # Skok zmiany wysokości klawiszami (m)
-        
+        self.manual_vx = 0.2          # m/s
+        self.manual_vy = 0.2          # m/s
+        self.manual_yaw_rate = 15.0   # stopnie/sekundę (deg/s)
+        self.manual_z_step = 0.05     # Skok zmiany wysokości klawiszami (m)
+
         # Zastępujemy domyślne zdarzenia klawiatury w oknie naszymi funkcjami
         self.window.keyPressEvent = self.handle_key_press
         self.window.keyReleaseEvent = self.handle_key_release
@@ -67,39 +68,53 @@ class BaseStationApp:
             return
 
         key = event.key()
-        
+
+        # Góra / Dół (Shift / Ctrl) - dopuszczamy powtarzanie przy przytrzymaniu
+        if key == Qt.Key.Key_Shift:
+            new_z = min(self.drone.target_z + self.manual_z_step, 1.5)
+            self.drone.target_z = new_z
+            self.window.spin_hover_height.setValue(new_z)
+            return
+        elif key == Qt.Key.Key_Control:
+            new_z = max(self.drone.target_z - self.manual_z_step, 0.1)
+            self.drone.target_z = new_z
+            self.window.spin_hover_height.setValue(new_z)
+            return
+
+        # Ignorujemy systemowy auto-repeat dla płynnego ruchu i obrotu
+        if event.isAutoRepeat():
+            return
+
         # Przód / Tył
         if key == Qt.Key.Key_W:
             self.drone.target_vx = self.manual_vx
         elif key == Qt.Key.Key_S:
             self.drone.target_vx = -self.manual_vx
-            
+
         # Lewo / Prawo
         elif key == Qt.Key.Key_A:
             self.drone.target_vy = self.manual_vy
         elif key == Qt.Key.Key_D:
             self.drone.target_vy = -self.manual_vy
-            
-        # Góra / Dół (Shift / Ctrl)
-        elif key == Qt.Key.Key_Shift:
-            new_z = min(self.drone.target_z + self.manual_z_step, 1.5) # Limit pułapu
-            self.drone.target_z = new_z
-            self.window.spin_hover_height.setValue(new_z) # Aktualizacja pola numerycznego w GUI
-        elif key == Qt.Key.Key_Control:
-            new_z = max(self.drone.target_z - self.manual_z_step, 0.1) # Limit podłogi
-            self.drone.target_z = new_z
-            self.window.spin_hover_height.setValue(new_z)
+
+        # NOWE: Obrót wokół własnej osi (Yaw) - Q w lewo, E w prawo
+        elif key == Qt.Key.Key_Q:
+            self.drone.target_yaw_rate = -self.manual_yaw_rate
+        elif key == Qt.Key.Key_E:
+            self.drone.target_yaw_rate = self.manual_yaw_rate
 
     def handle_key_release(self, event):
-        if self.is_wall_following:
+        # Ignorujemy auto-repeat, żeby przytrzymany klawisz nie "szarpał" zerowaniem prędkości
+        if self.is_wall_following or event.isAutoRepeat():
             return
 
         key = event.key()
-        # Wyzerowanie odpowiedniej prędkości wektorowej gdy klawisz puszczony
         if key in (Qt.Key.Key_W, Qt.Key.Key_S):
             self.drone.target_vx = 0.0
         elif key in (Qt.Key.Key_A, Qt.Key.Key_D):
             self.drone.target_vy = 0.0
+        elif key in (Qt.Key.Key_Q, Qt.Key.Key_E):
+            self.drone.target_yaw_rate = 0.0
 
     def handle_connection_status(self, msg):
         self.window.setWindowTitle(f"{config.WINDOW_TITLE} | Status: {msg}")

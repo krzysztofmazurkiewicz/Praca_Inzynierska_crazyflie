@@ -66,6 +66,7 @@ class DroneManager(QObject):
             self.target_z = 0.0 
             self.target_vx = 0.0
             self.target_vy = 0.0
+            self.target_yaw_rate = 0.0
             print(">>> LĄDOWANIE: Zniżam pułap")
 
     def command_stop(self):
